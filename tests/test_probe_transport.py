@@ -34,7 +34,7 @@ class TestBurst(IsolatedAsyncioTestCase):
         self.writes = []
         self.queued = []
         self.protocol = SimpleNamespace(
-            authenticated=True, write=self.writes.append)
+            alive=True, authenticated=True, write=self.writes.append)
         self.device._lan = self.lan = SimpleNamespace(
             _alive=True, _protocol=self.protocol,
             _read=self.read, _read_available=self.read_available,
@@ -142,6 +142,34 @@ class TestBurst(IsolatedAsyncioTestCase):
         self.assertEqual([r["status"] for r in rows], ["timeout", "timeout"])
         self.lan._disconnect.assert_called_once()
 
+    async def test_clean_close_during_last_read_marks_lost_instead_of_timeout(self):
+        async def read_then_close(*, timeout):
+            if len(self.writes) == 1:
+                return state_frame()
+            self.protocol.alive = False
+            self.clock += timeout
+            raise TimeoutError
+
+        self.lan._read = read_then_close
+        rows = await self.burst(paired=True)
+        self.assertEqual([r["status"] for r in rows],
+                         ["reply", "connection lost"])
+        self.assertEqual([r["offset_ms"] for r in rows], [0, 1160])
+        self.assertEqual(rows[-1]["elapsed_ms"], 2000)
+        self.lan._disconnect.assert_called_once()
+
+    async def test_clean_close_during_first_read_stops_pair(self):
+        async def close(*, timeout):
+            self.protocol.alive = False
+            self.clock += timeout
+            raise TimeoutError
+
+        self.lan._read = close
+        rows = await self.burst(paired=True)
+        self.assertEqual([r["status"] for r in rows], ["connection lost"])
+        self.assertEqual(len(self.writes), 1)
+        self.lan._disconnect.assert_called_once()
+
     async def test_ignore_stale_unsolicited_malformed_and_different_command_replies(self):
         self.queued = [state_frame(active=True)]
         damaged = bytearray(state_frame())
@@ -168,6 +196,15 @@ class TestBurst(IsolatedAsyncioTestCase):
         self.assertIsNone(await transport.read_state(self.device))
         self.lan.send.side_effect = TimeoutError
         self.assertIsNone(await transport.read_state(self.device))
+
+    async def test_status_disconnect_returns_no_sample_then_recovers(self):
+        self.lan.send.side_effect = [
+            ConnectionResetError(), transport.msmart_lan.ProtocolError(),
+            [state_frame()]]
+        self.assertIsNone(await transport.read_state(self.device))
+        self.assertIsNone(await transport.read_state(self.device))
+        self.assertIsNotNone(await transport.read_state(self.device))
+        self.assertEqual(self.lan.send.await_count, 3)
 
     async def test_compressor_sample_excludes_stale_or_unavailable_data(self):
         data = bytearray(24)

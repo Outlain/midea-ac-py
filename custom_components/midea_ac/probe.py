@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter, deque
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from time import monotonic
 
 from .const import DOMAIN
+from .probe_notify import notify_success
 from .probe_transport import (read_compressor, read_state, release_follow_me,
                               run_burst)
 from .room_sensor import MAX_TEST_F, MIN_TEST_F, _fahrenheit
@@ -25,7 +27,9 @@ _CASES = {
 }
 SCENARIOS = tuple(_CASES)
 SAMPLES = (15, 30, 60, 180, 300, 600)
-HISTORY_LIMIT = 54
+MAX_RETRIES = 2
+# One test plus one confirmation and up to two interrupted retries per label.
+HISTORY_LIMIT = len(SCENARIOS) * (2 + MAX_RETRIES)
 RECOVERY_SECONDS = 90
 
 
@@ -48,6 +52,32 @@ def _match(case: dict, sample: dict) -> bool:
     target = case["encoded_f"]
     return (before is not None and after is not None
             and abs(before - target) >= 3 and abs(after - target) <= 1)
+
+
+def _below_target(sample: dict) -> bool:
+    return (sample["indoor_f"] is not None and sample["target_f"] is not None
+            and sample["indoor_f"] <= sample["target_f"] - 2)
+
+
+def _classify(case: dict) -> str:
+    """Require measured cooling under conditions that contradict normal control."""
+    if case.get("incomplete"):
+        return "Incomplete"
+    before = case["before"]
+    polls = [p for p in case["polls"] if p["valid"]]
+    # A model can report its intake sensor throughout Follow Me. In that
+    # case require the flag and an intake still below the fixed setpoint.
+    correlated = [p for p in polls if _match(case, p)
+                  or (p["follow_me"] is True and _below_target(p))]
+    cooling = [p for p in correlated if (p["compressor_hz"] or 0) > 0]
+    if (_below_target(before) and before["compressor_hz"] == 0
+            and case["encoded_f"] >= before["target_f"] + 2 and len(cooling) >= 2):
+        return "Candidate"
+    if any(_match(case, p) or p["follow_me"] is True for p in polls):
+        return "Accepted"
+    if any(r["kind"] == "report" and r["status"] == "reply" for r in case["frames"]):
+        return "Acknowledged"
+    return "Unconfirmed"
 
 
 def _evidence(case: dict) -> str:
@@ -76,6 +106,9 @@ def _evidence(case: dict) -> str:
         evidence.append("no valid poll")
     elif not (matches or flags or started):
         evidence.append("no observed change")
+    if case["before"]["compressor_hz"] is None or not any(
+            p.get("compressor_hz") is not None for p in polls):
+        evidence.append("compressor data unavailable")
     replies = sum(r["status"] == "reply" for r in reports)
     return f"{replies}/{len(reports)} replies, " + ", ".join(evidence)
 
@@ -83,9 +116,11 @@ def _evidence(case: dict) -> str:
 class FollowMeProbe:
     """Record one selected scenario or one complete pass, never resume on boot."""
 
-    def __init__(self, coordinator, device) -> None:
+    def __init__(self, coordinator, device, options=None) -> None:
         self._coordinator = coordinator
         self._ac = device
+        self._options = options or {}
+        self._entry_id = ""
         self.selection = SCENARIOS[0]
         self.pair_delay = 1.16
         self.enable_delay = 0.70
@@ -98,12 +133,14 @@ class FollowMeProbe:
         self._reason = ""
         self._intervened = False
         self._target = None
-        self._group1 = True
+        self._group1_misses = 0
+        self._group1_supported = False
         self._run_id = None
         self._may_be_active = False
         self._unreachable = False
 
     async def async_load(self, entry_id: str) -> None:
+        self._entry_id = entry_id
         self._store = probe_store(self._coordinator.hass, entry_id)
         try:
             saved = await self._store.async_load()
@@ -111,7 +148,7 @@ class FollowMeProbe:
                 self.history = saved["history"][-HISTORY_LIMIT:]
                 self._run_id = self.history[-1]["run"]
                 self.status = saved.get("status", "Ready")
-                if saved.get("running"):
+                if saved.get("running") and self.history[-1].get("level") != "Verified":
                     self.status = "Interrupted on restart"
                     if self.history[-1]["result"] == "Running":
                         self.history[-1]["result"] = self.status
@@ -144,14 +181,23 @@ class FollowMeProbe:
     def attributes(self) -> dict:
         """Keep recorder attributes small and immutable between updates."""
         rows = [row for row in self.history if row["run"] == self._run_id]
+        # The latest attempt supersedes a retryable interruption. Never count
+        # verification as an additional combination or lose the full archive.
+        by_case = {row["case"]: row for row in rows}
+        latest = rows[-1] if rows else {}
+        verified = latest.get("level") == "Verified"
         return {
             "running": self.running,
             "history_save_error": self._storage_error,
-            "completed": sum(row.get("complete", False) for row in rows),
-            "incomplete_bursts": [row["case"] for row in rows if row.get("incomplete")],
-            "total": rows[-1]["total"] if rows else 0,
-            "latest": deepcopy(rows[-1]) if rows else None,
-            "results": [f"{r['case']} — {r['result']}" for r in rows],
+            "completed": sum(row.get("complete", False) for row in by_case.values()),
+            "incomplete_bursts": [name for name, row in by_case.items() if row.get("incomplete")],
+            "retries": sum(row.get("attempt", 1) > 1 for row in rows),
+            "verified": verified,
+            "winning_combination": latest["case"] if verified else None,
+            "notifications": dict(latest.get("notifications", {})),
+            "total": latest.get("total", 0),
+            "latest": deepcopy(latest) or None,
+            "results": [f"{r['case']} — {r['result']}" for r in by_case.values()],
         }
 
     def _publish(self, status: str) -> None:
@@ -176,7 +222,6 @@ class FollowMeProbe:
             return False
         self._stop.clear()
         self._intervened = False
-        self._group1 = True
         self._unreachable = False
         self._target = self._ac.target_temperature
         self._run_id = _now()
@@ -234,17 +279,19 @@ class FollowMeProbe:
         self._check()
 
     async def _compressor(self) -> int | None:
-        """One optional Group 1 query. Never substitute a cached reading."""
-        if not self._group1:
+        """Keep polling supported telemetry. Recheck unknown support next trial."""
+        if not self._group1_supported and self._group1_misses >= 2:
             return None
         try:
             hz = await read_compressor(self._ac)
             if hz is not None:
+                self._group1_supported = True
+                self._group1_misses = 0
                 return hz
         except Exception as err:
             _LOGGER.debug("Optional Group 1 unavailable (%s)",
                           type(err).__name__)
-        self._group1 = False
+        self._group1_misses += 1
         return None
 
     def _validate(self, state) -> None:
@@ -303,16 +350,42 @@ class FollowMeProbe:
             "follow_me": state.follow_me, "compressor_hz": hz,
         }
 
+    @asynccontextmanager
+    async def _baseline(self, case: dict):
+        """Do not combine a pre-outage compressor sample with a fresh state."""
+        self._group1_misses = 0
+        for attempt in range(2):
+            if attempt:
+                await self._wait_until(monotonic() + 3)
+            async with self._coordinator._lock:
+                self._check()
+                hz = await self._compressor()
+            gaps = len(case.get("gaps", []))
+            async with self._fresh(case, "baseline") as state:
+                if state.follow_me is not False:
+                    raise _Halt("Follow Me already active or unknown")
+                if len(case.get("gaps", [])) > gaps:
+                    hz = None
+                if hz is None and not attempt:
+                    continue
+                case["before"] = self._snapshot(state, hz)
+                # Keep the status query last and the lock held until the burst.
+                yield state
+                return
+
     async def _begin(self, case: dict) -> float:
         variant, lead, paired = _CASES[case["case"]]
-        async with self._coordinator._lock:
-            self._check()
-            hz = await self._compressor()
-        async with self._fresh(case, "baseline") as state:
-            case["before"] = self._snapshot(
-                state, None if case.get("gaps") else hz)
-            if state.follow_me is not False:
-                raise _Halt("Follow Me already active or unknown")
+        async with self._baseline(case) as state:
+            before = case["before"]
+            if case["phase"] == "verify" and (
+                before["compressor_hz"] != 0 or not _below_target(before)
+            ):
+                # No trial has been sent. Leave the confirmation eligible for
+                # a delayed retry if the baseline was lost in transit.
+                if before["compressor_hz"] is None:
+                    case.update(incomplete=True, writes=0)
+                    return monotonic()
+                raise _Halt("AC no longer idle below target for verification")
             if lead == "quiet":
                 # Reserve a quiet gap so regular polling cannot insert a query.
                 await self._wait_until(monotonic() + 4)
@@ -331,8 +404,8 @@ class FollowMeProbe:
             if not rows or any(r["status"] == "state changed" for r in rows):
                 self._intervened = True
                 raise _Halt("Incomplete transmission or changed AC state")
-            # A dropped connection may have delivered the last write. Keep
-            # partial results and observe the AC without replaying a command.
+            # A dropped connection may have delivered the last write. Observe
+            # and clean up before scheduling any retry as a separate trial.
             if (len(rows) != 1 + int(paired) + int(lead == "enable")
                     or any(r["status"] == "connection lost" for r in rows)):
                 case["incomplete"] = True
@@ -379,8 +452,33 @@ class FollowMeProbe:
             _LOGGER.debug("Follow Me release unverified (%s)",
                           type(err).__name__)
 
+    async def _confirm_idle(self, case: dict, prefix: str) -> None:
+        """Check return to internal sensing and idle twice, up to five minutes."""
+        self._publish(f"{prefix} — checking return to idle")
+        snapshots = case["after_release"] = []
+        consecutive = 0
+        for _ in range(10):
+            await self._wait_until(monotonic() + 30)
+            async with self._fresh(case, "return to idle") as state:
+                if state.follow_me is not False:
+                    raise _Halt("Follow Me active again after release")
+                sample = self._snapshot(state, await self._compressor())
+                self._check()
+            snapshots.append(dict(sample, utc=_now()))
+            if _below_target(sample) and sample["compressor_hz"] == 0:
+                consecutive += 1
+                if consecutive == 2:
+                    return
+            else:
+                consecutive = 0
+        raise _Halt("Could not verify return to idle below target")
+
     async def _case(self, case: dict) -> None:
         prefix = f"{case['index']}/{case['total']} {case['case']}"
+        if case["phase"] == "verify":
+            prefix += " verification"
+        if case["attempt"] > 1:
+            prefix += f" retry {case['attempt'] - 1}"
         self._publish(f"{prefix} — checking AC")
         await self._save()
         origin = await self._begin(case)
@@ -395,18 +493,29 @@ class FollowMeProbe:
         self._check()
         if case["writes"] and "off_indoor_f" not in case:
             raise _Halt("Follow Me release unverified")
-        if _match(case, {"indoor_f": case.get("off_indoor_f")}):
+        case["level"] = _classify(case)
+        if case["level"] == "Candidate":
+            await self._confirm_idle(case, prefix)
+            if case["phase"] == "verify":
+                case["level"] = "Verified"
+        elif _match(case, {"indoor_f": case.get("off_indoor_f")}):
             raise _Halt("AC still reports the test temperature")
         case["complete"] = not case.get("incomplete", False)
-        case["result"] = _evidence(case)
+        case["result"] = f"{case['level']} — {_evidence(case)}"
+        if case["phase"] == "verify" and case["level"] != "Verified":
+            case["result"] = "Repeat inconclusive — " + case["result"]
 
     async def _run(self, cases: tuple, requested: float) -> None:
         encoded = round((requested - 32) * 10 / 9) / 2
         status = "Interrupted"
+        queue = deque((i, name, "test", 1) for i, name in enumerate(cases, 1))
+        retries = Counter()
         try:
-            for index, label in enumerate(cases, 1):
+            while queue:
                 self._check()
+                index, label, phase, attempt = queue.popleft()
                 case = {"case": label, "run": self._run_id, "index": index, "total": len(cases),
+                        "phase": phase, "attempt": attempt,
                         "started_utc": _now(), "requested_f": requested,
                         "encoded_c": encoded, "encoded_f": _fahrenheit(encoded),
                         "enable_delay_s": self.enable_delay, "pair_delay_s": self.pair_delay,
@@ -414,9 +523,28 @@ class FollowMeProbe:
                 self.history.append(case)
                 del self.history[:-HISTORY_LIMIT]
                 await self._case(case)
-            missed = len(self.attributes["incomplete_bursts"])
-            status = (f"Finished — {missed} incomplete burst(s), see results" if missed
-                      else f"Completed {len(cases)}/{len(cases)} — see results")
+                self._check()
+                if case["level"] == "Incomplete":
+                    if retries[label] < MAX_RETRIES:
+                        retries[label] += 1
+                        queue.append((index, label, phase, attempt + 1))
+                        case["result"] += " (retry queued)"
+                    else:
+                        case["result"] += " (retry limit)"
+                elif case["level"] == "Candidate":
+                    queue.appendleft((index, label, "verify", 1))
+                elif case["level"] == "Verified":
+                    status = f"Verified — {label}"
+                    # A restart must never repeat a trial or resend an alert.
+                    self._publish(status)
+                    await self._save()
+                    case["notifications"] = await notify_success(
+                        self._coordinator.hass, self._entry_id, self._options, case)
+                    break
+            else:
+                missed = len(self.attributes["incomplete_bursts"])
+                status = (f"Finished — {missed} incomplete, no verified result" if missed
+                          else f"Completed {len(cases)}/{len(cases)} — no verified result")
         except _Halt as err:
             status = str(err)
         except Exception as err:

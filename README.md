@@ -47,17 +47,33 @@ On a connection error, check **Settings → System → Logs** for `Local Midea A
 
 ### Run the native Follow Me tests once
 
-Beta 4 adds a supervised test you can start from the AC's device page. It uses only the existing LAN connection. It never changes the cooling target to simulate a thermostat. **A simulated high temperature can cause real cooling.** Stay nearby for the run and stop if the room gets uncomfortable.
+Beta 5 runs a single queue of native LAN tests. It retries interrupted combinations, repeats a promising result, then stops and sends a notification on verified cooling. It keeps the AC target fixed. **A simulated high temperature can cause real cooling.** Stay nearby and stop if the room gets uncomfortable.
 
-1. Keep the room thermometer selected and **Send room temperature automatically** off. Turn off Follow Me on the remote. Pause schedules, timers, other controllers and automations that could change AC settings. Wait for any previous manual report to expire.
-2. Use **Cool** with the unit powered on. For a clear test, start with the compressor idle and an AC reading below your target. For example, if the AC reads 68 °F, you could select a 73 °F target and an 86 °F test reading. Keep the target fixed.
-3. Under **Configuration**, choose **Follow Me test temperature**. The default is 80 °F. Both new Run buttons always use this number and clear **Use test temperature once**. Leave the delays at their defaults for the first pass.
-4. Press **Run all Follow Me tests once**. Home Assistant runs the sequence in the background, so you can close the phone app. Allow about **three hours** plus reconnection time. For just one trial, choose **Follow Me test combination** and press **Run selected Follow Me test**. Each trial takes about ten minutes.
-5. Open **Diagnostic → Follow Me test progress → ⋮ → Details**. Check **Results by test**, **Incomplete combinations** and **Latest test details**. **Stop Follow Me tests** works during a run even when the AC is unavailable. It cancels future transmissions after any in-flight operation and allows a guarded cleanup. Changing an AC setting through this integration also interrupts testing.
+1. In **Settings → Devices & services → Midea Smart AC – Room Sensor → Configure**, keep your thermometer selected and **Send room temperature automatically** off. For a phone push, choose your iPhone's `notify.mobile_app_…` action under **Follow Me success notification (optional)**. Save these options first, since reloading the entry resets test settings.
+2. Turn off Follow Me on the physical remote. Pause competing integrations, schedules and automations. Wait for previous reports to expire. Put the AC in **Cool** and let the compressor idle. Choose a target above both the intake reading and room temperature if possible. For an AC reading of 68 °F in a cool room, a 73 °F target and 86 °F simulated reading give clear separation.
+3. On the AC's device page under **Configuration**, set **Follow Me test temperature** (default 80 °F). Leave the delays at their defaults. Both Run buttons use this number directly and clear **Use test temperature once**.
+4. Press **Run all Follow Me tests once**. You can close the phone app. Each trial takes about 10 minutes. The first combination could verify in about 22 minutes. A full pass takes about three hours, plus any retries, repeat trials and reconnects. For one combination, select **Follow Me test combination** and press **Run selected Follow Me test**. The same retry and verification rules apply.
+5. Open **Diagnostic → Follow Me test progress → ⋮ → Details** for **Verified combination**, **Results by test**, **Retries attempted**, **Incomplete combinations** and **Success notifications**. **Stop Follow Me tests** remains available during disconnects. It stops future transmissions after any in-flight operation and allows guarded cleanup. Changing an AC control through this integration also interrupts testing.
+
+#### How a win is verified
+
+| Result | What the runner observed |
+| --- | --- |
+| Unconfirmed | No valid temperature report reply or subsequent Follow Me indication. |
+| Acknowledged | A valid AC response appeared during a report window. It could be a delayed reply. |
+| Accepted | At least one later poll showed the Follow Me flag or the simulated temperature. A separate enable can set the flag by itself. |
+| Candidate | The AC started idle at least 2 °F below target, and the simulated reading was at least 2 °F above target. At least two polls then showed a running compressor together with either the simulated reading or an active flag and a still-low intake temperature. |
+| Verified | The same combination produced the candidate behavior twice. After each trial the AC reported Follow Me off, intake at least 2 °F below target and compressor frequency back at zero on two fresh checks at least 30 seconds apart. |
+
+A candidate pauses the remaining tests. The runner waits up to five minutes of scheduled checks for the return to idle, plus recovery time. It stops if the return cannot be verified. Otherwise it repeats the same combination. An inconclusive repeat lets the queue continue if cleanup is safe. A verified repeat ends the entire run. The runner leaves automatic Aqara reporting off. It does not promote an experimental command into everyday use.
+
+**Alerts work without a script or automation.** Verified cooling creates a persistent Home Assistant notification. To also get a phone alert, select one registered Companion App action as described above. If your phone is missing, check that the Companion App is connected to this server and has notification permission. The runner only requests one push on success. A mobile result of `requested` means Home Assistant processed the request. Phone delivery is separate. Missing or unavailable targets never trigger a broadcast.
+
+**Limits of this test.** Verification requires the AC to report actual compressor frequency. Missing readings, an already running compressor, or a small temperature difference can prevent verification. A beep, a flag, or a temperature echo alone cannot trigger an alert. Repeated behavior is evidence for this unit under these conditions. An inconclusive run cannot rule out every possible command.
 
 #### What each test does
 
-The runner starts with **0x81 / enable / pair**. It visits each of the 18 combinations once, using the selected delays throughout the run.
+The runner starts with **0x81 / enable / pair**. It queues 18 combinations with the selected delays and stops early on verification or a safety check.
 
 | Choice | Meaning |
 | --- | --- |
@@ -73,11 +89,11 @@ Each trial checks the actual AC state before sending. A Follow Me enable or rele
 
 #### Disconnects, cleanup and results
 
-- A missing reply and a lost connection are recorded separately. The runner retries **status reads only**, with increasing waits for roughly 90 seconds per failed check. It skips overdue samples and records actual timestamps. If communication stays down it stops. If a connection breaks during a command sequence, it records an incomplete test and never replays a possibly delivered write. After recovery it can continue with the next combination. Use **Run selected Follow Me test** later for any incomplete combination.
-- Look for scheduled observations at 15, 30, 60, 180, 300 and 600 seconds after the last transmission. Each records the AC's indoor reading and Follow Me flag. A separate Group 1 request supplies compressor frequency when available. If unsupported or unavailable the runner skips further compressor queries for that pass. A missing value means unknown.
-- **Matching polls** are readings within 1 °F of the encoded test value when the baseline was at least 3 °F away. **Compressor started** means the measured frequency rose from zero to a positive value. For stronger evidence, look for repeatable cooling while the AC's original reading and actual room are below the unchanged target, followed by a return to internal sensing. A flag, a beep, a reply or a single temperature match alone cannot prove use of the reading. A reply can also arrive in a later transmission window.
-- At the end of a trial, if the AC still reports a newly active Follow Me flag and controls are unchanged, the runner requests release once and checks again. A lingering test temperature or unverified release ends the pass. A power loss, manual intervention or network outage can leave recovery up to the AC's firmware. Check the unit after testing. The runner never enables automatic reporting or changes which command it uses.
-- Home Assistant keeps the last 54 trials locally, including timings, interruptions and snapshots. Restarting stops the run and keeps saved results. Removing the integration entry deletes its test archive. For the full history use **Download diagnostics** and inspect only the `follow_me_tests` section. Keep the rest of the file private. The older one-shot buttons below still report in **Room sensor status**.
+- A brief disconnect pauses the affected status check for roughly 90 seconds with increasing retry delays. The runner skips overdue samples and records the actual timing. A sustained outage ends the run. A silent report on a live connection counts as an observation.
+- An interrupted transmission goes to the back of the queue after observation and safe cleanup. The runner never immediately replays an uncertain write. Each combination gets up to two additional attempts across its initial and verification trials combined. A successful retry clears that combination from the incomplete list. If a different combination verifies first, testing ends with the unused queue discarded.
+- The runner checks indoor temperature, Follow Me and compressor frequency at 15, 30, 60, 180, 300 and 600 seconds. It rechecks an interrupted baseline before sending. If the first two Group 1 requests fail, it tries again on the next trial. Once the unit has provided compressor data, polling continues through missed replies. A matching poll is within 1 °F of the encoded reading with a baseline at least 3 °F away.
+- If the AC still reports a new Follow Me flag and controls are unchanged, the runner requests release once and checks again. A lingering test temperature or unverified release ends the pass. Power loss, manual intervention or network outages can leave recovery to the AC's firmware. Check the unit after testing.
+- Home Assistant keeps the last 72 trials locally. The progress sensor summarizes the latest attempt per combination. **Download diagnostics** includes the individual attempts in `follow_me_tests`. Keep the rest of the file private. A restart stops the run without resuming or resending notifications. Removing the integration entry deletes the local archive. The older one-shot buttons below still report in **Room sensor status**.
 
 ### Use a simulated temperature
 

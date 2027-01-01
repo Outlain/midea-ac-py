@@ -46,6 +46,7 @@ from .const import (CONF_BEEP, CONF_CAPABILITY_OVERRIDES,
                     CONF_USE_FAN_ONLY_WORKAROUND, CONF_WORKAROUNDS, DOMAIN,
                     UPDATE_INTERVAL, EnergyFormat)
 from .lan_backup import MAX_BYTES, Backup, local_host, parse_backup
+from .probe_notify import CONF_SUCCESS_NOTIFY, mobile_services
 from .room_sensor import (CONF_AUTO, CONF_ROOM, CONF_SEEN, CONF_STALE,
                           DEFAULT_STALE)
 
@@ -673,8 +674,13 @@ class MideaOptionsFlow(OptionsFlowWithReload):
     async def async_step_init(self, user_input=None) -> ConfigFlowResult:
         """Handle the options flow."""
         errors = {}
+        device_type = self.config_entry.data.get(CONF_DEVICE_TYPE)
+        phones = (mobile_services(self.hass)
+                  if device_type == DeviceType.AIR_CONDITIONER else [])
 
         if user_input is not None:
+            if (phone := user_input.get(CONF_SUCCESS_NOTIFY)) and phone not in phones:
+                errors[CONF_SUCCESS_NOTIFY] = "mobile_app_unavailable"
             if user_input.get(CONF_AUTO) and not user_input.get(CONF_ROOM):
                 errors[CONF_ROOM] = "room_sensor_required"
             if yaml_input := user_input.get(CONF_CAPABILITY_OVERRIDES):
@@ -695,11 +701,15 @@ class MideaOptionsFlow(OptionsFlowWithReload):
                 return self.async_create_entry(data=user_input)
 
         # Get options schema based on device type
-        device_type = self.config_entry.data.get(CONF_DEVICE_TYPE)
         device_schema = {}
 
         if schema := self._DEVICE_SCHEMAS.get(device_type):
-            device_schema = schema.schema
+            device_schema = schema.schema.copy()
+        if device_type == DeviceType.AIR_CONDITIONER:
+            device_schema[vol.Optional(CONF_SUCCESS_NOTIFY)] = SelectSelector(
+                SelectSelectorConfig(
+                    options=phones, mode=SelectSelectorMode.DROPDOWN)
+            )
 
         # Use existing data if no user input
         if user_input is None:
@@ -707,6 +717,8 @@ class MideaOptionsFlow(OptionsFlowWithReload):
             if device_type == DeviceType.AIR_CONDITIONER:
                 user_input.setdefault(CONF_STALE, DEFAULT_STALE)
                 user_input.setdefault(CONF_AUTO, False)
+                if user_input.get(CONF_SUCCESS_NOTIFY) not in phones:
+                    user_input.pop(CONF_SUCCESS_NOTIFY, None)
 
         # Merge base and device-specific schema
         data_schema = self.add_suggested_values_to_schema(

@@ -9,7 +9,8 @@
   ],
   "config_flow": true,
   "dependencies": [
-    "file_upload"
+    "file_upload",
+    "persistent_notification"
   ],
   "documentation": "https://github.com/Outlain/midea-ac-py",
   "iot_class": "local_polling",
@@ -20,5 +21,5 @@
   "requirements": [
     "msmart-ng==2026.11.1"
   ],
-  "version": "2027.1.0b4"
+  "version": "2027.1.0b5"
 }

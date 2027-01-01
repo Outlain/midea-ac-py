@@ -186,6 +186,12 @@ async def run_burst(
                         or reply.target_temperature != target):
                     row["status"] = "state changed"
                     break
+            elif lan._protocol is None or not lan._protocol.alive:
+                # A clean TCP close queues no error in msmart. Check the
+                # transport before our own timeout cleanup closes it too.
+                row["status"] = "connection lost"
+                lan._disconnect()
+                break
             else:
                 row["status"] = "no valid reply" if row["ignored"] else "timeout"
             if index + 1 == len(frames) or should_stop():

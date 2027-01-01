@@ -13,8 +13,10 @@ from msmart.device import AirConditioner as AC
 from msmart.device import CommercialAirConditioner as CC
 
 from .const import CONF_KEY, DOMAIN
+from .probe_notify import CONF_SUCCESS_NOTIFY
 
 _REDACT = [
+    CONF_SUCCESS_NOTIFY,
     CONF_KEY,
     CONF_TOKEN,
     "key"

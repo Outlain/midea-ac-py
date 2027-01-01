@@ -62,7 +62,7 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         """Use the existing poll cycle, including after a config entry reload."""
         self.room = RoomSensor(self.hass, device, options,
                                datetime.datetime.now(datetime.UTC))
-        self.probe = FollowMeProbe(self, device)
+        self.probe = FollowMeProbe(self, device, options)
 
     async def test_room_sensor(self, *, standard: bool = False) -> bool:
         """Send just one fresh sample, with no background timer."""
