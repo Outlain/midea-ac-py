@@ -23,15 +23,15 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def test_config_flow_options(hass: HomeAssistant) -> None:
-    """Test the config flow starts with a menu with manual and discover options."""
-    # Check initial flow is a menu with two options
+    """Test the config flow starts with a menu with import, manual and discovery options."""
+    # Check initial flow is a menu with three options
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": config_entries.SOURCE_USER}
     )
 
     assert result["step_id"] == "user"
     assert result["type"] is FlowResultType.MENU
-    assert result["menu_options"] == ["discover", "manual"]
+    assert result["menu_options"] == ["lan_backup", "manual", "discover"]
 
     # Check discover flow can be started
     discover_form_result = await hass.config_entries.flow.async_init(
@@ -983,3 +983,82 @@ async def test_reconfigure_flow_unsupported_device(
 
         # Connection should fail
         assert result["errors"] == {"base": "unsupported_device"}
+
+
+async def test_backup_flow(hass: HomeAssistant) -> None:
+    """A mismatch blocks authentication. A verified AC uses only local credentials."""
+    import json
+
+    mock_record = {
+        "device_id": 123, "type": 172, "protocol": 3, "ip_address": "192.168.0.50",
+        "port": 6444, "token": "ab" * 64, "key": "de" * 32,
+    }
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    flow_id = result["flow_id"]
+    result = await flow.async_configure(flow_id, {"next_step_id": "lan_backup"})
+    assert result["step_id"] == "lan_backup"
+    result = await flow.async_configure(flow_id, {"backup_text": "{}"})
+    assert result["errors"]["base"] == "invalid_backup"
+    with (
+        patch("custom_components.midea_ac.async_setup_entry", return_value=True),
+        patch("custom_components.midea_ac.config_flow.Discover.discover_single") as discover,
+        patch("custom_components.midea_ac.config_flow.Discover.connect") as cloud,
+        patch("custom_components.midea_ac.config_flow.MideaConfigFlow._test_manual_connection") as connect,
+    ):
+        result = await flow.async_configure(flow_id, {"backup_text": json.dumps(mock_record)})
+        assert result["step_id"] == "confirm_backup"
+        assert mock_record["key"] not in str(result)
+        discover.assert_not_called()
+        ac = MagicMock(id=456, ip="192.168.0.51", port=6444, version=3,
+                       type=DeviceType.AIR_CONDITIONER, online=True, supported=True,
+                       token=mock_record["token"], key=mock_record["key"])
+        discover.return_value = ac
+        result = await flow.async_configure(flow_id, {CONF_HOST: ac.ip})
+        assert result["errors"]["base"] == "backup_mismatch"
+        connect.assert_not_called()
+        ac.id = mock_record["device_id"]
+        connect.return_value = ac
+        result = await flow.async_configure(flow_id, {CONF_HOST: ac.ip})
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"][CONF_HOST] == ac.ip
+        assert result["data"][CONF_KEY] == mock_record["key"]
+        assert result["data"][CONF_TOKEN] == mock_record["token"]
+        assert "backup_text" not in result["data"]
+        assert "backup_file" not in result["data"]
+        assert discover.call_args.kwargs["auto_connect"] is False
+        cloud.assert_not_called()
+
+
+@pytest.mark.parametrize("two_sources", [False, True])
+async def test_backup_upload(hass: HomeAssistant, tmp_path, two_sources: bool) -> None:
+    """Always release the selected file without returning its contents to the UI."""
+    import json
+    from uuid import uuid4
+
+    record = {
+        "device_id": 23, "type": 172, "protocol": 3, "ip_address": "192.168.1.42",
+        "port": 6444, "token": "cd" * 64, "key": "12" * 32,
+    }
+    path = tmp_path / "23.json"
+    payload = json.dumps(record)
+    await hass.async_add_executor_job(path.write_text, payload)
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    flow_id = result["flow_id"]
+    await flow.async_configure(flow_id, {"next_step_id": "lan_backup"})
+    data = {"backup_file": uuid4().hex}
+    if two_sources:
+        data["backup_text"] = payload
+    with patch("custom_components.midea_ac.config_flow.process_uploaded_file") as upload:
+        upload.return_value.__enter__.return_value = path
+        result = await flow.async_configure(flow_id, data)
+        upload.return_value.__exit__.assert_called_once()
+    assert record["token"] not in str(result)
+    assert record["key"] not in str(result)
+    if two_sources:
+        assert result["errors"]["base"] == "invalid_backup"
+    else:
+        assert result["step_id"] == "confirm_backup"
+        assert result["description_placeholders"]["device_id"] == "23"
+    flow.async_abort(flow_id)

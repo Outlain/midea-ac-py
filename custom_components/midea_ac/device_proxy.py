@@ -39,6 +39,11 @@ class MideaDeviceProxy(Generic[MideaDevice]):
         # Save value as pending change
         self._staged[name] = value
 
+    @property
+    def has_pending_changes(self) -> bool:
+        """Defer background commands until any user action has completed."""
+        return bool(self._staged)
+
     async def refresh(self) -> None:
         """Update the device data."""
         await self._device.refresh()

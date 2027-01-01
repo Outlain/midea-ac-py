@@ -8,6 +8,7 @@ import homeassistant.helpers.config_validation as cv
 import httpx
 import voluptuous as vol
 import yaml
+from homeassistant.components.file_upload import process_uploaded_file
 from homeassistant.config_entries import (ConfigEntry, ConfigFlow,
                                           ConfigFlowResult,
                                           OptionsFlowWithReload)
@@ -18,7 +19,9 @@ from homeassistant.data_entry_flow import section
 from homeassistant.helpers import httpx_client
 from homeassistant.helpers.selector import (CountrySelector,
                                             CountrySelectorConfig,
-                                            NumberSelector,
+                                            EntitySelector,
+                                            EntitySelectorConfig, FileSelector,
+                                            FileSelectorConfig, NumberSelector,
                                             NumberSelectorConfig,
                                             NumberSelectorMode, SelectSelector,
                                             SelectSelectorConfig,
@@ -30,7 +33,7 @@ from msmart.const import DeviceType
 from msmart.device import AirConditioner as AC
 from msmart.device import CommercialAirConditioner as CC
 from msmart.discover import CloudError, Discover
-from msmart.lan import AuthenticationError
+from msmart.lan import AuthenticationError, ProtocolError
 
 from .const import (CONF_BEEP, CONF_CAPABILITY_OVERRIDES,
                     CONF_CLOUD_COUNTRY_CODES, CONF_DEFAULT_CLOUD_COUNTRY,
@@ -42,6 +45,9 @@ from .const import (CONF_BEEP, CONF_CAPABILITY_OVERRIDES,
                     CONF_SWING_ANGLE_RTL, CONF_TEMP_STEP, CONF_UPDATE_INTERVAL,
                     CONF_USE_FAN_ONLY_WORKAROUND, CONF_WORKAROUNDS, DOMAIN,
                     UPDATE_INTERVAL, EnergyFormat)
+from .lan_backup import MAX_BYTES, Backup, local_host, parse_backup
+from .room_sensor import (CONF_AUTO, CONF_ROOM, CONF_SEEN, CONF_STALE,
+                          DEFAULT_STALE)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -81,7 +87,104 @@ class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
         """Handle a config flow initialized by the user."""
         return self.async_show_menu(
             step_id="user",
-            menu_options=["discover", "manual"],
+            menu_options=["lan_backup", "manual", "discover"],
+        )
+
+    _backup: Backup | None = None
+
+    def _read_backup(self, upload_id: str, has_paste: bool) -> Backup:
+        """Read and release the selected upload on the executor, including on error."""
+        with process_uploaded_file(self.hass, upload_id) as path:
+            if has_paste:
+                raise ValueError("Choose only one source")
+            with path.open("rb") as source:
+                return parse_backup(source.read(MAX_BYTES + 1))
+
+    async def async_step_lan_backup(self, user_input=None) -> ConfigFlowResult:
+        """Accept a single uploaded or pasted device record."""
+        errors = {}
+        self._backup = None
+        if user_input is not None:
+            upload_id = user_input.get("backup_file")
+            pasted = (user_input.get("backup_text") or "").strip()
+            try:
+                if upload_id:
+                    self._backup = await self.hass.async_add_executor_job(
+                        self._read_backup, upload_id, bool(pasted)
+                    )
+                else:
+                    # Keep pasted credentials out of task argument representations.
+                    if len(pasted) > MAX_BYTES:
+                        raise ValueError
+                    self._backup = parse_backup(pasted.encode())
+            except (ValueError, OSError):
+                errors["base"] = "invalid_backup"
+            else:
+                return await self.async_step_confirm_backup()
+        return self.async_show_form(
+            step_id="lan_backup",
+            data_schema=vol.Schema({
+                vol.Optional("backup_file"): FileSelector(
+                    FileSelectorConfig(accept=".json,application/json")
+                ),
+                vol.Optional("backup_text"): TextSelector(
+                    TextSelectorConfig(type=TextSelectorType.PASSWORD)
+                ),
+            }),
+            errors=errors,
+        )
+
+    async def async_step_confirm_backup(self, user_input=None) -> ConfigFlowResult:
+        """Confirm the destination and check its ID before using saved credentials."""
+        record = self._backup
+        if record is None:
+            return await self.async_step_lan_backup()
+        errors = {}
+        host = record.host
+        if user_input is not None:
+            try:
+                host = local_host(user_input[CONF_HOST])
+            except ValueError:
+                errors[CONF_HOST] = "invalid_lan_address"
+            else:
+                await self.async_set_unique_id(str(record.device_id))
+                self._abort_if_unique_id_configured()
+                try:
+                    found = await Discover.discover_single(
+                        host, auto_connect=False, timeout=2,
+                        get_async_client=self._get_async_client,
+                    )
+                    if found is None:
+                        errors["base"] = "backup_no_reply"
+                    elif (found.id != record.device_id or found.ip != host
+                          or found.type != DeviceType.AIR_CONDITIONER
+                          or found.version != 3 or found.port != record.port):
+                        errors["base"] = "backup_mismatch"
+                    else:
+                        device = await self._test_manual_connection({
+                            CONF_ID: record.device_id, CONF_HOST: host,
+                            CONF_PORT: record.port, CONF_DEVICE_TYPE: "AC",
+                            CONF_TOKEN: record.token, CONF_KEY: record.key,
+                        })
+                        if not device or not device.online:
+                            errors["base"] = "cannot_connect"
+                        elif not device.supported:
+                            errors["base"] = "unsupported_device"
+                        else:
+                            self._backup = None
+                            return await self._create_entry_from_device(device)
+                except (OSError, ProtocolError, ValueError, IndexError):
+                    # A malformed discovery response or failed LAN request must
+                    # not put raw packet details in the form or log.
+                    errors["base"] = "cannot_connect"
+        return self.async_show_form(
+            step_id="confirm_backup",
+            description_placeholders={
+                "device_id": str(record.device_id), "port": str(record.port)
+            },
+            data_schema=vol.Schema(
+                {vol.Required(CONF_HOST, default=host): cv.string}),
+            errors=errors,
         )
 
     async def async_step_discover(
@@ -283,8 +386,8 @@ class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
                         mode=SelectSelectorMode.DROPDOWN,
                     ),
                 ),
-                vol.Optional(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
-                vol.Optional(CONF_KEY): cv.string
+                vol.Optional(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                vol.Optional(CONF_KEY): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
             }), user_input)
 
         return self.async_show_form(
@@ -349,8 +452,8 @@ class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Schema({
                 vol.Required(CONF_HOST): cv.string,
                 vol.Required(CONF_PORT, default=6444): cv.port,
-                vol.Optional(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.TEXT)),
-                vol.Optional(CONF_KEY): cv.string
+                vol.Optional(CONF_TOKEN): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD)),
+                vol.Optional(CONF_KEY): TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
             }), user_input)
 
         return self.async_show_form(
@@ -503,6 +606,19 @@ class MideaOptionsFlow(OptionsFlowWithReload):
 
     _AC_OPTION_SCHEMA = vol.Schema(
         {
+            vol.Optional(CONF_ROOM): EntitySelector(
+                EntitySelectorConfig(
+                    filter={"domain": "sensor", "device_class": "temperature"})
+            ),
+            vol.Optional(CONF_AUTO): cv.boolean,
+            vol.Optional(CONF_STALE): NumberSelector(
+                NumberSelectorConfig(min=5, max=120, step=1, mode=NumberSelectorMode.BOX,
+                                     unit_of_measurement=UnitOfTime.MINUTES)
+            ),
+            vol.Optional(CONF_SEEN): EntitySelector(
+                EntitySelectorConfig(
+                    filter={"domain": "sensor", "device_class": "timestamp"})
+            ),
             vol.Optional(CONF_BEEP): cv.boolean,
             vol.Optional(CONF_FAN_SPEED_STEP): NumberSelector(
                 NumberSelectorConfig(min=1, max=20, step=1)
@@ -530,6 +646,8 @@ class MideaOptionsFlow(OptionsFlowWithReload):
         errors = {}
 
         if user_input is not None:
+            if user_input.get(CONF_AUTO) and not user_input.get(CONF_ROOM):
+                errors[CONF_ROOM] = "room_sensor_required"
             if yaml_input := user_input.get(CONF_CAPABILITY_OVERRIDES):
                 try:
                     overrides = yaml.safe_load(yaml_input)
@@ -555,7 +673,11 @@ class MideaOptionsFlow(OptionsFlowWithReload):
             device_schema = schema.schema
 
         # Use existing data if no user input
-        user_input = user_input or self.config_entry.options
+        if user_input is None:
+            user_input = dict(self.config_entry.options)
+            if device_type == DeviceType.AIR_CONDITIONER:
+                user_input.setdefault(CONF_STALE, DEFAULT_STALE)
+                user_input.setdefault(CONF_AUTO, False)
 
         # Merge base and device-specific schema
         data_schema = self.add_suggested_values_to_schema(

@@ -4,8 +4,24 @@
       "user": {
         "description": "Select how to add a device.",
         "menu_options": {
+          "lan_backup": "Import Midea AC LAN JSON",
           "discover": "Discover device",
           "manual": "Configure manually"
+        }
+      },
+      "lan_backup": {
+        "title": "Import a device backup",
+        "description": "Choose a single V3 AC device file or paste its entire JSON. Use only your own numbered device backup. Keep account.json private. You will confirm the destination before connecting.",
+        "data": {
+          "backup_file": "Device JSON file",
+          "backup_text": "Or paste device JSON (hidden)"
+        }
+      },
+      "confirm_backup": {
+        "title": "Confirm your AC",
+        "description": "Check the current local IPv4 address of device {device_id} on port {port}. Setup checks its identity before connecting locally. Disable any other active LAN connection to this AC first.",
+        "data": {
+          "host": "Current local IPv4 address"
         }
       },
       "discover": {
@@ -59,11 +75,15 @@
       "already_configured": "The device has already been configured.",
       "already_configured_devices_found": "No new devices found on the network.\n\nAlready configured on this network:\n{devices}",
       "cannot_connect": "Device connection could not be made.",
-      "cloud_connection_failed": "Cloud connection could not be made.",
+      "cloud_connection_failed": "Cannot retrieve cloud credentials. If you have a Midea AC LAN device backup, choose Import Midea AC LAN JSON.",
       "no_devices_found": "No supported devices found on the network.",
       "reconfigure_successful": "Device successfully reconfigured."
     },
     "error": {
+      "invalid_backup": "Choose one V3 AC device JSON file or paste one complete record, up to 16 KiB. Check the device ID, protocol, type, local IPv4 address, port, token and key.",
+      "invalid_lan_address": "Enter a private IPv4 address on your home network.",
+      "backup_no_reply": "The AC did not answer local discovery. Confirm its IP and that your network permits UDP discovery. If only TCP works, use Configure manually.",
+      "backup_mismatch": "The responding device does not match this backup. Check the address and device file.",
       "cannot_connect": "Device connection could not be made with these settings.",
       "device_not_found": "Device not found on the network.",
       "unsupported_device": "Device is not supported.",
@@ -75,6 +95,10 @@
       "init": {
         "description": "Advanced integration settings.",
         "data": {
+          "room_temperature_sensor": "Room temperature sensor",
+          "room_temperature_automatic": "Send room temperature automatically",
+          "room_temperature_max_age": "Maximum reading age",
+          "room_temperature_last_seen": "Last seen sensor (optional)",
           "update_interval": "Update Interval",
           "prompt_tone": "Enable Beep",
           "temp_step": "Temperature Step",
@@ -85,6 +109,10 @@
           "merge_capability_overrides": "Merge Overrides"
         },
         "data_description": {
+          "room_temperature_sensor": "Choose a separate room thermometer, such as an Aqara. Leave empty for the AC’s own sensor.",
+          "room_temperature_automatic": "Cool mode only. First test a single report and verify that the AC returns to internal sensing when reports stop. After enabling, wait for a new sensor report. Updates repeat every 3 minutes.",
+          "room_temperature_max_age": "Stop sending if the temperature or optional last seen reaches this age. Default is 30 minutes.",
+          "room_temperature_last_seen": "Optional timestamp from the same Zigbee device. Only use this if your integration reports when the device was last heard from.",
           "update_interval": "How often to poll the device for state updates (1-30 seconds)",
           "temp_step": "Step size for temperature set point",
           "fan_speed_step": "Step size for custom fan speeds",
@@ -129,7 +157,8 @@
     },
     "error": {
       "override_yaml_parse_error": "Failed to parse YAML.",
-      "override_yaml_format_error": "Overrides must be a dictionary."
+      "override_yaml_format_error": "Overrides must be a dictionary.",
+      "room_sensor_required": "Select a room temperature sensor or turn off automatic updates."
     }
   },
   "selector": {
@@ -218,6 +247,9 @@
     "button": {
       "self_clean": {
         "name": "Start self clean"
+      },
+      "room_temperature_test": {
+        "name": "Test room temperature"
       }
     },
     "fan": {
@@ -375,6 +407,9 @@
       },
       "vertical_louvers_angle": {
         "name": "Vertical louvers angle"
+      },
+      "room_temperature_status": {
+        "name": "Room sensor status"
       }
     },
     "switch": {
@@ -404,6 +439,9 @@
   "exceptions": {
     "invalid_follow_me_temperature": {
       "message": "Invalid follow me temperature {temperature} °C. Temperature must be within {min_temperature} to {max_temperature} °C."
+    },
+    "room_test_failed": {
+      "message": "No room report confirmed. Check Room sensor status, use Cool mode, and turn off automatic updates for the test."
     }
   }
 }

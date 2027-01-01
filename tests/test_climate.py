@@ -328,8 +328,7 @@ async def test_send_follow_me_temperature_valid(
     """A temperature within the inclusive [0, 37] range is forwarded to the device."""
     device = AC("0.0.0.0", 0, 0)
 
-    mock_coordinator = MagicMock()
-    mock_coordinator.device = device
+    mock_coordinator = MideaDeviceUpdateCoordinator(hass, device)
 
     climate_device = MideaClimateACDevice(hass, mock_coordinator, {})
 
@@ -383,9 +382,7 @@ async def test_service_send_follow_me_temperature(
     mock_device = AC("0.0.0.0", 0, 0)
     mock_device._online = True
 
-    coordinator = MagicMock(spec=MideaDeviceUpdateCoordinator)
-    coordinator.device = mock_device
-    coordinator.apply = AsyncMock()
+    coordinator = MideaDeviceUpdateCoordinator(hass, mock_device)
     hass.data.setdefault(DOMAIN, {})[mock_config_entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(
@@ -409,6 +406,7 @@ async def test_service_send_follow_me_temperature(
         )
 
     mock_send.assert_awaited_once_with(25.0)
+    await coordinator.async_shutdown()
 
 
 @pytest.mark.parametrize(

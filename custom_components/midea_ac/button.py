@@ -7,10 +7,12 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import MideaCoordinatorEntity, MideaDeviceUpdateCoordinator
+from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +38,10 @@ async def async_setup_entry(
                                     "self_clean",
                                     entity_category=EntityCategory.DIAGNOSTIC,
                                     ))
+    if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        entities.append(RoomTestButton(coordinator, "room_temperature_test",
+                                       "room_temperature_test",
+                                       entity_category=EntityCategory.CONFIG))
     add_entities(entities)
 
 
@@ -83,3 +89,18 @@ class MideaButton(MideaCoordinatorEntity, ButtonEntity):
         # Call the buttons method
         if method := getattr(self._device, self._method, None):
             await method()
+
+
+class RoomTestButton(MideaButton):
+    """Test the selected sensor before opting in to recurring updates."""
+
+    @property
+    def available(self) -> bool:
+        room = self.coordinator.room
+        return bool(super().available and room and not room.automatic)
+
+    async def async_press(self) -> None:
+        if not await self.coordinator.test_room_sensor():
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="room_test_failed"
+            )

@@ -1,15 +1,46 @@
-# Midea Smart AC
-[![Code Quality Checks](https://github.com/mill1000/midea-ac-py/actions/workflows/checks.yml/badge.svg)](https://github.com/mill1000/midea-ac-py/actions/workflows/checks.yml)
-[![Validate with hassfest](https://github.com/mill1000/midea-ac-py/actions/workflows/hassfest.yml/badge.svg)](https://github.com/mill1000/midea-ac-py/actions/workflows/hassfest.yml)
-[![HACS Action](https://github.com/mill1000/midea-ac-py/actions/workflows/hacs.yml/badge.svg)](https://github.com/mill1000/midea-ac-py/actions/workflows/hacs.yml)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
+# Midea Smart AC – Room Sensor
 
-Home Assistant custom integration to control Midea (and associated brands) air conditioners via LAN.
+Home Assistant integration for Midea air conditioners. This is a beta fork of [mill1000/midea-ac-py](https://github.com/mill1000/midea-ac-py). It adds a local Midea AC LAN device import and an optional room thermometer for type 0xAC units in **Cool** mode. The original controls and manual setup are still available.
 
-Midea is an OEM for many brands including:
+**Test your AC before enabling automatic reports.** Some units [acknowledge Follow Me but ignore the external temperature](https://github.com/mill1000/midea-ac-py/issues/513). The AC decides whether to use the reading and when to return to internal sensing.
+
+## Install via HACS
+
+1. Back up Home Assistant. This fork requires Home Assistant 2026.11.0 or newer and shares the `midea_ac` folder with the original **Midea Smart AC**. If HACS has that version installed, remove its download before installing this fork. Keep your existing integration entry if you have one.
+2. Go to **HACS → ⋮ → Custom repositories**. Add `https://github.com/Outlain/midea-ac-py` as **Integration**. Download **Midea Smart AC – Room Sensor** from `main` and restart Home Assistant.
+3. If another integration such as **Midea AC LAN** controls the same unit over the LAN, disable its connection to this AC during testing. Keep its saved device file for rollback. Pause any automation that sends Follow Me temperatures. Turn off Follow Me or ComfortSense on the physical remote.
+
+## Connect without cloud discovery
+
+If your existing **Midea Smart AC** entry already connects, go directly to [Choose and test the thermometer](#choose-and-test-the-thermometer).
+
+1. Open **Settings → Devices & services → Add integration → Midea Smart AC – Room Sensor**.
+2. Choose **Import Midea AC LAN JSON**. Upload the numbered device JSON or paste the complete object into the masked field. Use only one input. The import accepts a single conventional V3 AC record (type 172, protocol 3, up to 16 KiB). Keep your account file, credentials and backups private.
+3. Confirm the AC's current private IPv4 address. The integration checks the responding device ID, type, protocol and port via local UDP discovery before trying the token and key. If your network only permits the TCP connection, choose **Configure manually** and enter the device ID, host, port, AC type, token and key yourself.
+
+This path bypasses cloud token retrieval, including error 9999. The separate **Discover device** option still uses the upstream cloud path for V3 credentials. The importer never scans a folder. Home Assistant stores the device credentials in the integration entry so it can reconnect. Protect Home Assistant backups accordingly. No Midea account password is required for the JSON path.
+
+## Choose and test the thermometer
+
+1. Open the Midea integration entry's **Configure** gear. Select **Room temperature sensor** and choose the separate room thermometer, such as an Aqara temperature entity. Leave **Send room temperature automatically** off. Keep **Maximum reading age** at 30 minutes for the first test. Save.
+2. With the AC powered on in **Cool**, choose a setpoint between the AC's lower reading and the room's higher reading. Wait for the compressor to be idle. On the AC device page, check **Room sensor status** for **Ready for test**, then press **Test room temperature** once.
+3. Look for actual cooling after the normal compressor delay. The status attributes include `last_attempt_celsius`, `follow_me_reported` and `fallback`. A reported flag alone cannot prove the unit used the reading. The climate card continues to show the AC's own measurement.
+4. Leave automatic reports off and wait at least 8–10 minutes without pressing again. Verify that the AC stops using the external reading and resumes normal regulation while the two temperatures are still far enough apart to tell. The timeout varies by model. If either part of the test is inconclusive, keep automatic reports off.
+5. Once both behaviors are verified, turn on **Send room temperature automatically** in **Configure**. After enabling, reloading or restarting, the integration waits for the thermometer to report again. No YAML or additional automation is needed.
+
+## What happens if the sensor stops reporting
+
+- Automatic reports go out on the next normal AC poll when three minutes have elapsed. The AC must be online, on and in Cool. Readings in °F or °C are converted to the nearest half degree Celsius. The accepted range is 50–95 °F (10–35 °C).
+- At the next poll, a missing, unavailable, restored, invalid or stale reading stops new reports. The default age limit is 30 minutes, adjustable from 5 to 120. An unchanged temperature can still be fresh. Home Assistant's last report time can also reflect cached data. If available, select **Last seen sensor** from the same Zigbee device for an additional timestamp check. Both checks must pass. Reports resume with valid fresh data.
+- If this integration observed Follow Me turn on after its report, it makes one best-effort request to release it on sensor loss or unload, while the unit is reachable in Cool. The library sends the current AC settings with that request. The controller does not intentionally change the target or switch the AC on or off. If Home Assistant, the network or the AC goes offline, fallback depends on the AC's own timeout.
+- To stop using the sensor, turn off automatic reports and clear the thermometer selection. For rollback, remove this fork's download in HACS, reinstall the original integration and restart Home Assistant, or re-enable your previous LAN connection after disabling this one. Leave the old integration's private storage intact.
+
+## Device support
+
+Midea is an OEM for many brands, including the following.
 AirCon, Alpine Home Air, Artel, Beko, Canair, Carrier, Century, Comfee, Electrolux, Friedrich, Galactic, Goodman, Hualing, Idea, Inventor, Kaisai, Kenmore, Klimaire, Lennox, LG, Mitsui, Mr. Cool, Neoclima, Olimpia Splendid, Pioneer, Pridiom, QLIMA, Qzen, Rotenso, Royal Clima, Samsung, Senville, Thermocore, Toshiba, Trane and more.
 
-A device is likely supported if it uses one of the following Android apps or it's iOS equivalent.
+A device is likely supported if it uses one of the following Android apps or its iOS equivalent.
 * Artic King (com.arcticking.ac)
 * Midea Air (com.midea.aircondition.obm)
 * NetHome Plus (com.midea.aircondition)
@@ -20,11 +51,6 @@ A device is likely supported if it uses one of the following Android apps or it'
 __Note: Only air conditioner devices (type 0xAC and 0xCC) are supported.__ 
 
 See [Getting Device Info](#getting-device-info) to determine if a device is supported.
-
-## Note On Cloud Usage
-This integration works locally. No internet connection is required to control your device. 
-
-_However_, for newer "V3" devices, the Midea Cloud is used to acquire a token & key during device discovery. Once configured, the token & key are saved and no further cloud connection is required. Devices are not linked to the built-in accounts. Concerned users may manually configure their devices by acquiring a token & key with their own account credentials via the msmart-ng CLI.
 
 ## General Features
 * Automatic device discovery and configuration via the GUI.
@@ -59,7 +85,7 @@ _However_, for newer "V3" devices, the Midea Cloud is used to acquire a token & 
 
 1. Device dependent. Some devices only support display control via IR.
 2. Sensors must be manually enabled on the device page. A device may not support all sensors.
-3. Experimental. "Follow Me" requires the IR remote to transmit temperature data. More info [here](https://github.com/mill1000/midea-msmart/pull/91).
+3. Experimental. Some devices require an IR remote. See [Choose and test the thermometer](#choose-and-test-the-thermometer) to verify LAN support.
 </small>
 
 ### Device 0xCC Features
@@ -100,11 +126,6 @@ Thanks to the community the integration is available in the following languages.
   * українська
   * [Help contribute a new language](https://github.com/mill1000/midea-ac-py/issues/54)
 
-## Install Via HACS
-[![Install via HACs on your Home Assistant instance.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=mill1000&repository=midea-ac-py&category=integrations)
-
-Or search HACS integrations for "Midea Smart AC".
-
 ## Install Manually
 1. Locate the `custom_components` directory in your Home Assistant configuration directory. It may need to be created.
 2. Copy the `custom_components/midea_ac` directory into the `custom_components` directory.
@@ -113,11 +134,11 @@ Or search HACS integrations for "Midea Smart AC".
 ## Configuration
 Midea Smart AC is configured via the GUI. See [the HA docs](https://www.home-assistant.io/getting-started/integration/) for more details.
 
-Click the _Add Integration_ button and search for "Midea Smart AC".
+Click the _Add Integration_ button and search for "Midea Smart AC – Room Sensor".
 
 ![Add Device](docs/add_device.png)
 
-Devices can be automatically discovered and configured or manually configured.
+Use [local JSON import](#connect-without-cloud-discovery), automatic discovery or manual setup. The screenshots below show the original integration.
 
 ### Automatic Configuration
 For automatic configuration, select "Discover devices". 

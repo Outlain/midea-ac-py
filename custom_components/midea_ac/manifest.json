@@ -1,22 +1,24 @@
 {
   "domain": "midea_ac",
-  "name": "Midea Smart AC",
+  "name": "Midea Smart AC – Room Sensor",
   "categories": [
     "climate"
   ],
   "codeowners": [
-    "@mill1000"
+    "@Outlain"
   ],
   "config_flow": true,
-  "dependencies": [],
-  "documentation": "https://github.com/mill1000/midea-ac-py",
+  "dependencies": [
+    "file_upload"
+  ],
+  "documentation": "https://github.com/Outlain/midea-ac-py",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/mill1000/midea-ac-py/issues",
+  "issue_tracker": "https://github.com/Outlain/midea-ac-py/issues",
   "loggers": [
     "msmart"
   ],
   "requirements": [
     "msmart-ng==2026.11.1"
   ],
-  "version": "2026.11.1"
+  "version": "2027.1.0b1"
 }

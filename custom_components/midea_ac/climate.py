@@ -456,7 +456,7 @@ class MideaClimateACDevice(MideaClimateDevice[AC]):
                 },
             )
 
-        await self._device.send_follow_me_temperature(temperature)
+        await self.coordinator.send_follow_me_temperature(temperature)
 
     async def async_set_follow_me(self, enabled: bool) -> None:
         """Set 'follow me' mode."""

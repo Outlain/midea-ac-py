@@ -2,7 +2,7 @@
 
 import datetime
 import logging
-from asyncio import Lock
+from asyncio import Lock, timeout
 from typing import Generic
 
 from homeassistant.core import HomeAssistant
@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import (CoordinatorEntity,
 
 from .const import DOMAIN, UPDATE_INTERVAL, MideaDevice
 from .device_proxy import MideaDeviceProxy
+from .room_sensor import RoomSensor
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,6 +37,7 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
 
         self._lock = Lock()
         self._proxy: MideaDeviceProxy[MideaDevice] = MideaDeviceProxy(device)
+        self.room: RoomSensor | None = None
         self._energy_sensors = 0
         self._group1_entities = 0
         self._group2_entities = 0
@@ -47,6 +49,45 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         """Update the device data."""
         async with self._lock:
             await self._proxy.refresh()
+            if self.room and not self._proxy.has_pending_changes:
+                await self.room.update(datetime.datetime.now(datetime.UTC))
+
+    def configure_room_sensor(self, device, options) -> None:
+        """Use the existing poll cycle, including after a config entry reload."""
+        self.room = RoomSensor(self.hass, device, options,
+                               datetime.datetime.now(datetime.UTC))
+
+    async def test_room_sensor(self) -> bool:
+        """Send just one fresh sample, with no background timer."""
+        async with self._lock:
+            if self.room is None or self.room.automatic:
+                return False
+            await self._proxy.refresh()
+            if self._proxy.has_pending_changes:
+                return False
+            sent = await self.room.update(datetime.datetime.now(datetime.UTC), test=True)
+        self.async_set_updated_data(None)
+        return sent
+
+    async def release_room_sensor(self) -> None:
+        """Stop a session this controller started when unloaded or disabled."""
+        async with self._lock:
+            room, self.room = self.room, None
+            if not room or not room.owns_follow_me:
+                return
+            try:
+                async with timeout(8):
+                    await self._proxy.refresh()
+                    if not self._proxy.has_pending_changes:
+                        await room.release()
+            except Exception as err:
+                _LOGGER.warning(
+                    "Leaving Follow Me to time out (%s)", type(err).__name__)
+
+    async def send_follow_me_temperature(self, temperature: float) -> None:
+        """Serialize the existing direct action with polling and room reports."""
+        async with self._lock:
+            await self._proxy.send_follow_me_temperature(temperature)
 
     async def apply(self) -> None:
         """Apply changes to the device and update HA state."""

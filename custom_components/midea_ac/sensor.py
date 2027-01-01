@@ -7,7 +7,7 @@ from homeassistant.components.sensor import (SensorDeviceClass, SensorEntity,
                                              SensorStateClass)
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (DEGREE, PERCENTAGE, REVOLUTIONS_PER_MINUTE,
-                                 UnitOfElectricCurrent,
+                                 EntityCategory, UnitOfElectricCurrent,
                                  UnitOfElectricPotential, UnitOfEnergy,
                                  UnitOfFrequency, UnitOfPower,
                                  UnitOfTemperature)
@@ -22,6 +22,7 @@ from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
                           MideaGroup1Entity, MideaGroup2Entity,
                           MideaGroup5Entity, MideaGroup7Entity,
                           MideaGroup11Entity)
+from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,10 +70,10 @@ async def async_setup_entry(
     # Only add energy sensors if device supports energy requests
     if hasattr(device, "enable_energy_usage_requests"):
         def _get_energy_config(key: str) -> tuple[EnergyFormat, float]:
-            config = config_entry.options.get(key)
+            config = config_entry.options.get(key) or {}
             format = device.EnergyDataFormat.get_from_name(
-                config.get(CONF_ENERGY_DATA_FORMAT).upper())
-            scale = config.get(CONF_ENERGY_DATA_SCALE)
+                config.get(CONF_ENERGY_DATA_FORMAT, EnergyFormat.BCD).upper())
+            scale = config.get(CONF_ENERGY_DATA_SCALE, 1.0)
             return format, scale
 
         # Configure energy format
@@ -184,6 +185,8 @@ async def async_setup_entry(
                 entities.append(MideaGroup11Sensor(
                     coordinator, prop, device_class, unit, translation_key))
 
+    if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        entities.append(RoomStatusSensor(coordinator))
     add_entities(entities)
 
 
@@ -352,3 +355,29 @@ class MideaGroup11Sensor(MideaSensor, MideaGroup11Entity):
 
         # Group 11 sensors start disabled in case device doesn't support them
         self._attr_entity_registry_enabled_default = False
+
+
+class RoomStatusSensor(MideaCoordinatorEntity, SensorEntity):
+    """Report observed Follow Me state separately from the AC thermometer."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "room_temperature_status"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def device_info(self) -> dict:
+        return {"identifiers": {(DOMAIN, self._device.id)}}
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._device.id}-room_temperature_status"
+
+    @property
+    def native_value(self) -> str | None:
+        room = self.coordinator.room
+        return room.status if room else None
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        room = self.coordinator.room
+        return room.attributes if room else {}
