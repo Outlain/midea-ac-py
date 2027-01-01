@@ -17,6 +17,7 @@ from msmart.lan import AuthenticationError, ProtocolError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.midea_ac.const import *
+from custom_components.midea_ac.probe_notify import CONF_SUCCESS_NOTIFY
 
 logging.basicConfig(level=logging.DEBUG)
 _LOGGER = logging.getLogger(__name__)
@@ -711,6 +712,34 @@ async def test_options_flow_init(
         CONF_UPDATE_INTERVAL: 20,
     }
     assert len(mock_setup_entry.mock_calls) == 1
+
+
+@pytest.mark.parametrize("phones", [[], ["notify.mobile_app_iphone"],
+                                    ["notify.mobile_app_iphone", "notify.mobile_app_tablet"]])
+async def test_phone_choices_inline(
+    hass: HomeAssistant, mock_config_entry: MockConfigEntry, phones: list[str]
+) -> None:
+    """Keep an explicit local choice even on servers without phone actions."""
+    mock_config_entry.add_to_hass(hass)
+    with patch("custom_components.midea_ac.config_flow.mobile_services", return_value=phones):
+        result = await hass.config_entries.options.async_init(mock_config_entry.entry_id)
+        fields = result["data_schema"].schema
+        marker = next(iter(fields))
+        assert marker == CONF_SUCCESS_NOTIFY
+        selector = fields[marker].config
+        assert selector["mode"] == "list"
+        local, *targets = selector["options"]
+        assert local["label"].startswith("Home Assistant only")
+        assert marker.description["suggested_value"] == local["value"]
+        assert [target["value"] for target in targets] == phones
+        selected = phones[0] if phones else local["value"]
+        with patch("custom_components.midea_ac.async_setup_entry", return_value=True):
+            saved = await hass.config_entries.options.async_configure(
+                result["flow_id"], user_input={CONF_SUCCESS_NOTIFY: selected})
+            await hass.async_block_till_done()
+        assert saved["type"] is FlowResultType.CREATE_ENTRY
+        assert mock_config_entry.options.get(
+            CONF_SUCCESS_NOTIFY) == (phones[0] if phones else None)
 
 
 async def test_reconfigure_flow_invalid_input(

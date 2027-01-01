@@ -52,6 +52,9 @@ from .room_sensor import (CONF_AUTO, CONF_ROOM, CONF_SEEN, CONF_STALE,
 
 _LOGGER = logging.getLogger(__name__)
 
+# Form-only value. Local notifications need no saved service or user action.
+_LOCAL_NOTICE = "home_assistant_only"
+
 _DEFAULT_OPTIONS = {
     CONF_UPDATE_INTERVAL: UPDATE_INTERVAL,
     CONF_TEMP_STEP: 1.0,
@@ -679,7 +682,11 @@ class MideaOptionsFlow(OptionsFlowWithReload):
                   if device_type == DeviceType.AIR_CONDITIONER else [])
 
         if user_input is not None:
-            if (phone := user_input.get(CONF_SUCCESS_NOTIFY)) and phone not in phones:
+            user_input = dict(user_input)
+            phone = user_input.get(CONF_SUCCESS_NOTIFY)
+            if not phone or phone == _LOCAL_NOTICE:
+                user_input.pop(CONF_SUCCESS_NOTIFY, None)
+            elif phone not in phones:
                 errors[CONF_SUCCESS_NOTIFY] = "mobile_app_unavailable"
             if user_input.get(CONF_AUTO) and not user_input.get(CONF_ROOM):
                 errors[CONF_ROOM] = "room_sensor_required"
@@ -701,15 +708,21 @@ class MideaOptionsFlow(OptionsFlowWithReload):
                 return self.async_create_entry(data=user_input)
 
         # Get options schema based on device type
-        device_schema = {}
-
-        if schema := self._DEVICE_SCHEMAS.get(device_type):
-            device_schema = schema.schema.copy()
+        # Show phone actions inline at the top of the form. A popup at the
+        # bottom of a long options dialog can lose focus on mobile.
+        fields = {}
         if device_type == DeviceType.AIR_CONDITIONER:
-            device_schema[vol.Optional(CONF_SUCCESS_NOTIFY)] = SelectSelector(
-                SelectSelectorConfig(
-                    options=phones, mode=SelectSelectorMode.DROPDOWN)
+            local_label = ("Home Assistant only" if phones else
+                           "Home Assistant only (no Companion App actions found)")
+            fields[vol.Optional(CONF_SUCCESS_NOTIFY)] = SelectSelector(
+                SelectSelectorConfig(mode=SelectSelectorMode.LIST, options=[
+                    {"value": _LOCAL_NOTICE, "label": local_label},
+                    *({"value": action, "label": action} for action in phones),
+                ])
             )
+        fields.update(self._BASE_SCHEMA.schema)
+        if schema := self._DEVICE_SCHEMAS.get(device_type):
+            fields.update(schema.schema)
 
         # Use existing data if no user input
         if user_input is None:
@@ -718,11 +731,11 @@ class MideaOptionsFlow(OptionsFlowWithReload):
                 user_input.setdefault(CONF_STALE, DEFAULT_STALE)
                 user_input.setdefault(CONF_AUTO, False)
                 if user_input.get(CONF_SUCCESS_NOTIFY) not in phones:
-                    user_input.pop(CONF_SUCCESS_NOTIFY, None)
+                    user_input[CONF_SUCCESS_NOTIFY] = _LOCAL_NOTICE
 
         # Merge base and device-specific schema
         data_schema = self.add_suggested_values_to_schema(
-            self._BASE_SCHEMA.extend(device_schema),
+            vol.Schema(fields),
             user_input,
         )
 

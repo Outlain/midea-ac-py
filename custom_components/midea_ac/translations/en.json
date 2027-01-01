@@ -121,7 +121,7 @@
           "room_temperature_automatic": "Uses the original Test room temperature command every 3 minutes in Cool mode after a fresh reading. Verify cooling and return to internal sensing first. Leave off if only the 0x81 test works.",
           "room_temperature_max_age": "Stop sending if the temperature or optional last seen reaches this age. Default is 30 minutes.",
           "room_temperature_last_seen": "Optional timestamp from the same Zigbee device. Only use this if your integration reports when the device was last heard from.",
-          "follow_me_success_notification": "Home Assistant shows a notification when a repeat test verifies cooling. Select one Companion App notification action for a phone alert too. Clear this field to keep alerts in Home Assistant only.",
+          "follow_me_success_notification": "Home Assistant always shows a notice when cooling is verified twice. Tap one phone action for a push alert too. If your phone is missing, check Developer Tools → Actions for notify.mobile_app and reopen this form.",
           "update_interval": "How often to poll the device for state updates (1-30 seconds)",
           "temp_step": "Step size for temperature set point",
           "fan_speed_step": "Step size for custom fan speeds",
@@ -168,7 +168,7 @@
       "override_yaml_parse_error": "Failed to parse YAML.",
       "override_yaml_format_error": "Overrides must be a dictionary.",
       "room_sensor_required": "Select a room temperature sensor or turn off automatic updates.",
-      "mobile_app_unavailable": "Choose an available Companion App notification action or clear this field."
+      "mobile_app_unavailable": "Choose an available Companion App action or Home Assistant only."
     }
   },
   "selector": {
