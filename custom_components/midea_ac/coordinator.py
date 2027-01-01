@@ -5,6 +5,7 @@ import logging
 from asyncio import Lock, timeout
 from typing import Generic
 
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.debounce import Debouncer
 from homeassistant.helpers.update_coordinator import (CoordinatorEntity,
@@ -57,7 +58,7 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         self.room = RoomSensor(self.hass, device, options,
                                datetime.datetime.now(datetime.UTC))
 
-    async def test_room_sensor(self) -> bool:
+    async def test_room_sensor(self, *, standard: bool = False) -> bool:
         """Send just one fresh sample, with no background timer."""
         async with self._lock:
             if self.room is None or self.room.automatic:
@@ -65,7 +66,8 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
             await self._proxy.refresh()
             if self._proxy.has_pending_changes:
                 return False
-            sent = await self.room.update(datetime.datetime.now(datetime.UTC), test=True)
+            sent = await self.room.update(
+                datetime.datetime.now(datetime.UTC), test=True, standard=standard)
         self.async_set_updated_data(None)
         return sent
 
@@ -223,6 +225,26 @@ class MideaCoordinatorEntity(CoordinatorEntity[MideaDeviceUpdateCoordinator], Ge
     def available(self) -> bool:
         """Check device availability."""
         return self._device.online
+
+
+class RoomTestControl(MideaCoordinatorEntity):
+    """A local manual-test setting. Never stage a change on the AC proxy."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.CONFIG
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._device.id}-{self._attr_translation_key}"
+
+    @property
+    def device_info(self) -> dict:
+        return {"identifiers": {(DOMAIN, self._device.id)}}
+
+    @property
+    def available(self) -> bool:
+        room = self.coordinator.room
+        return bool(super().available and room and not room.automatic)
 
 
 class MideaGroup5Entity(MideaCoordinatorEntity):

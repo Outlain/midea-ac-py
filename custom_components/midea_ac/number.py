@@ -3,14 +3,17 @@ from __future__ import annotations
 
 import logging
 
-from homeassistant.components.number import NumberEntity
+from homeassistant.components.number import (NumberDeviceClass, NumberEntity,
+                                             NumberMode)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE
+from homeassistant.const import PERCENTAGE, UnitOfTemperature
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import CONF_FAN_SPEED_STEP, DOMAIN
-from .coordinator import MideaCoordinatorEntity, MideaDeviceUpdateCoordinator
+from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
+                          RoomTestControl)
+from .room_sensor import CONF_ROOM, MAX_TEST_F, MIN_TEST_F
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -29,11 +32,36 @@ async def async_setup_entry(
     device = coordinator.device
 
     # Create entity if supported
+    if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        add_entities([RoomTestTemperature(coordinator)])
     if getattr(device, "supports_custom_fan_speed", False):
         add_entities([MideaFanSpeedNumber(
             coordinator,
             config_entry.options.get(CONF_FAN_SPEED_STEP, 1)
         )])
+
+
+class RoomTestTemperature(RoomTestControl, NumberEntity):
+    """Choose a simulated measurement without sending anything to the AC."""
+
+    _attr_translation_key = "follow_me_test_temperature"
+    _attr_device_class = NumberDeviceClass.TEMPERATURE
+    _attr_native_unit_of_measurement = UnitOfTemperature.FAHRENHEIT
+    _attr_native_min_value = MIN_TEST_F
+    _attr_native_max_value = MAX_TEST_F
+    _attr_native_step = 1
+    _attr_mode = NumberMode.BOX
+
+    @property
+    def native_value(self) -> float | None:
+        room = self.coordinator.room
+        return room.test_temperature_f if room else None
+
+    async def async_set_native_value(self, value: float) -> None:
+        room = self.coordinator.room
+        if room and not room.automatic:
+            room.test_temperature_f = value
+            self.coordinator.async_update_listeners()
 
 
 class MideaFanSpeedNumber(MideaCoordinatorEntity, NumberEntity):

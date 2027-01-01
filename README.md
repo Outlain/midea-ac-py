@@ -10,6 +10,8 @@ Home Assistant integration for Midea air conditioners. This is a beta fork of [m
 2. Go to **HACS → ⋮ → Custom repositories**. Add `https://github.com/Outlain/midea-ac-py` as **Integration**. Download **Midea Smart AC – Room Sensor** from `main` and restart Home Assistant.
 3. If the built-in **Midea** integration or **Midea AC LAN** controls the same unit, temporarily disable the entry for that AC in each active integration. Use the entry menu in **Settings → Devices & services**. Turning off debug logging alone leaves the connection open. Keep your device file and existing entries for rollback. Pause any automation that sends Follow Me temperatures. Turn off Follow Me or ComfortSense on the physical remote.
 
+**Updating this fork?** In HACS, open **Midea Smart AC – Room Sensor → ⋮ → Redownload**, select `main`, then restart Home Assistant. Keep your existing entry and thermometer selection.
+
 ## Connect without cloud discovery
 
 If your existing **Midea Smart AC** entry already connects, go directly to [Choose and test the thermometer](#choose-and-test-the-thermometer).
@@ -37,10 +39,38 @@ On a connection error, check **Settings → System → Logs** for `Local Midea A
 ## Choose and test the thermometer
 
 1. Open the Midea integration entry's **Configure** gear. Select **Room temperature sensor** and choose the separate room thermometer, such as an Aqara temperature entity. Leave **Send room temperature automatically** off. Keep **Maximum reading age** at 30 minutes for the first test. Save.
-2. With the AC powered on in **Cool**, choose a setpoint between the AC's lower reading and the room's higher reading. Wait for the compressor to be idle. On the AC device page, check **Room sensor status** for **Ready for test**, then press **Test room temperature** once.
-3. Look for actual cooling after the normal compressor delay. The status attributes include `last_attempt_celsius`, `follow_me_reported` and `fallback`. A reported flag alone cannot prove the unit used the reading. The climate card continues to show the AC's own measurement.
-4. Leave automatic reports off and wait at least 8–10 minutes without pressing again. Verify that the AC stops using the external reading and resumes normal regulation while the two temperatures are still far enough apart to tell. The timeout varies by model. If either part of the test is inconclusive, keep automatic reports off.
-5. Once both behaviors are verified, turn on **Send room temperature automatically** in **Configure**. After enabling, reloading or restarting, the integration waits for the thermometer to report again. No YAML or additional automation is needed.
+2. With the AC powered on in **Cool**, choose a target above the AC’s indoor reading and below the reading you plan to send. Wait for cooling to be idle. If the two sensors are close, use the [adjustable test temperature](#use-a-simulated-temperature) below.
+3. Open the device page and check **Room sensor status**. Under **Configuration**, press **one** of the buttons below once. Leave ComfortSense on the remote off. Neither button requires a separate Follow Me action.
+4. After the next online poll (normally about 15 seconds), check **Room sensor status → Details**. Watch for actual cooling after the compressor delay. A beep, a matching temperature or a Follow Me flag alone cannot prove that the AC is regulating on the room thermometer.
+5. Leave automatic reports off. Wait at least 10 minutes and verify the AC returns to its own sensor before testing another command. The timeout varies by model. If the behavior is unclear, keep automatic reports off.
+
+### Use a simulated temperature
+
+1. Open **Configuration** on the AC device page. Set **Follow Me test temperature** to a reading clearly above the current AC measurement. It defaults to **80 °F** and accepts 50–95 °F. The number resets to 80 °F on reload or restart.
+2. Turn on **Use test temperature once**. These two controls only prepare the test. They never adjust the AC setpoint or edit the thermometer. For example, an AC reading of 67 °F, a target of 70 °F and a test reading of 80 °F should produce different cooling decisions.
+3. Press **Test Follow Me (0x81)** once. Either test button can use the override. The switch turns off when the report is attempted, including on timeout. Check **Room sensor status → Details** for `last_attempt_source` = **Test temperature** and `requested_test_f` = **80**. The AC protocol rounds to 0.5 °C, so the actual report is **26.5 °C (79.7 °F)**. Set 86 °F for an exact 30 °C report.
+4. Observe the AC and check the next poll. The switch returning to off shows the test input was consumed. The AC may continue using that one reading until its firmware times out. Wait for internal sensing to resume before another test.
+
+This manual override can send a simulated reading even if the selected thermometer is temporarily unavailable. Normal polls continue checking sensor health. The switch defaults to off, and all test controls are unavailable during automatic reporting. Automatic reports only use the configured thermometer.
+
+### Compare the two native commands
+
+| Button | What it sends |
+| --- | --- |
+| **Test room temperature** | The original msmart-ng report, also used by automatic updates. |
+| **Test Follow Me (0x81)** | One experimental [full-length state query with a temperature](https://github.com/mill1000/midea-msmart/pull/298#issuecomment-6930711233). It uses the existing LAN connection and makes one attempt. It does not change the AC target, send a separate enable command or start a timer. |
+
+The most recent manual test replaces the previous snapshots. Check `last_command` and `last_attempt_fahrenheit` against the three readings below. Home Assistant displays these attribute names with spaces.
+
+| When | AC reading in °F | Follow Me flag |
+| --- | --- | --- |
+| Just before the test | `indoor_before_f` | `follow_me_before` |
+| Immediately after the command | `indoor_reply_f` | `follow_me_reply` |
+| First subsequent online poll | `indoor_next_poll_f` | `follow_me_next_poll` |
+
+**No AC response** means the report timed out or communication was lost. **No valid state reply** means the alternate query returned no usable AC state. The reply fields stay empty in either case. A later normal poll can still succeed. **Sent, Follow Me unconfirmed** means the AC did not report the flag on. Compare the readings even if that flag stays off. The alternate test keeps the reply separate from the regular indoor temperature sensor.
+
+**Automatic reports always use the original command.** Only enable **Send room temperature automatically** after verifying that **Test room temperature** works and the AC returns to internal sensing. If only the 0x81 test works, leave automatic reports off. After enabling, reloading or restarting, the integration waits for a fresh thermometer report.
 
 ## What happens if the sensor stops reporting
 

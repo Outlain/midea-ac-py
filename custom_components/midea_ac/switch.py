@@ -11,7 +11,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import MideaCoordinatorEntity, MideaDeviceUpdateCoordinator
+from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
+                          RoomTestControl)
+from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +33,8 @@ async def async_setup_entry(
 
     # Create switches for supported features
     entities = []
+    if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        entities.append(UseTestTemperatureSwitch(coordinator))
     if hasattr(device, "toggle_display"):
         # TODO Check supports_display_control ?
         entities.append(MideaDisplaySwitch(coordinator))
@@ -68,6 +72,29 @@ async def async_setup_entry(
                                         }))
 
     add_entities(entities)
+
+
+class UseTestTemperatureSwitch(RoomTestControl, SwitchEntity):
+    """Use the local temperature input for a single manual report."""
+
+    _attr_translation_key = "use_test_temperature_once"
+
+    @property
+    def is_on(self) -> bool:
+        room = self.coordinator.room
+        return bool(room and not room.automatic and room.use_test_temperature)
+
+    def _set_armed(self, armed: bool) -> None:
+        room = self.coordinator.room
+        if room and not room.automatic:
+            room.use_test_temperature = armed
+            self.coordinator.async_update_listeners()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self._set_armed(True)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self._set_armed(False)
 
 
 class MideaDisplaySwitch(MideaCoordinatorEntity, SwitchEntity):

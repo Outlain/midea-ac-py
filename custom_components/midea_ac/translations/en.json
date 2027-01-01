@@ -117,7 +117,7 @@
         },
         "data_description": {
           "room_temperature_sensor": "Choose a separate room thermometer, such as an Aqara. Leave empty for the AC’s own sensor.",
-          "room_temperature_automatic": "Cool mode only. First test a single report and verify that the AC returns to internal sensing when reports stop. After enabling, wait for a new sensor report. Updates repeat every 3 minutes.",
+          "room_temperature_automatic": "Uses the original Test room temperature command every 3 minutes in Cool mode after a fresh reading. Verify cooling and return to internal sensing first. Leave off if only the 0x81 test works.",
           "room_temperature_max_age": "Stop sending if the temperature or optional last seen reaches this age. Default is 30 minutes.",
           "room_temperature_last_seen": "Optional timestamp from the same Zigbee device. Only use this if your integration reports when the device was last heard from.",
           "update_interval": "How often to poll the device for state updates (1-30 seconds)",
@@ -257,6 +257,9 @@
       },
       "room_temperature_test": {
         "name": "Test room temperature"
+      },
+      "room_temperature_test_81": {
+        "name": "Test Follow Me (0x81)"
       }
     },
     "fan": {
@@ -265,6 +268,9 @@
       }
     },
     "number": {
+      "follow_me_test_temperature": {
+        "name": "Follow Me test temperature"
+      },
       "fan_speed": {
         "name": "Fan speed"
       }
@@ -420,6 +426,9 @@
       }
     },
     "switch": {
+      "use_test_temperature_once": {
+        "name": "Use test temperature once"
+      },
       "breeze_away": {
         "name": "Breeze away"
       },

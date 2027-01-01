@@ -27,6 +27,9 @@
       }
     },
     "number": {
+      "follow_me_test_temperature": {
+        "default": "mdi:thermometer"
+      },
       "fan_speed": {
         "default": "mdi:fan"
       }
@@ -99,6 +102,9 @@
       }
     },
     "switch": {
+      "use_test_temperature_once": {
+        "default": "mdi:flask-outline"
+      },
       "breeze_away": {
         "default": "mdi:weather-windy"
       },
@@ -133,6 +139,9 @@
     "button": {
       "room_temperature_test": {
         "default": "mdi:thermometer-check"
+      },
+      "room_temperature_test_81": {
+        "default": "mdi:thermometer-probe"
       }
     }
   }

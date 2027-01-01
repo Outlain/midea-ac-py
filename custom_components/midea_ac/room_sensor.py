@@ -6,6 +6,8 @@ import math
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+from .standard_follow_me import send_standard_follow_me
+
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant, State
     from msmart.device import AirConditioner
@@ -17,6 +19,12 @@ CONF_STALE = "room_temperature_max_age"
 CONF_SEEN = "room_temperature_last_seen"
 DEFAULT_STALE = 30
 INTERVAL = timedelta(minutes=3)
+MIN_TEST_F = 50
+MAX_TEST_F = 95
+
+
+def _fahrenheit(value: float | None) -> float | None:
+    return None if value is None else round(value * 1.8 + 32, 1)
 
 
 def read_room(state: State | None, now: datetime, limit: timedelta,
@@ -75,7 +83,22 @@ class RoomSensor:
         self._last_value: float | None = None
         self._last_result: str | None = None
         self._release_result: str | None = None
+        self._test_details: dict = {}
+        self._awaiting_poll = False
+        self._test_temperature_f = 80.0
+        self.use_test_temperature = False
         self.status = "Waiting for a fresh reading"
+
+    @property
+    def test_temperature_f(self) -> float:
+        """Local input for the next armed manual test, never an AC target."""
+        return self._test_temperature_f
+
+    @test_temperature_f.setter
+    def test_temperature_f(self, value: float) -> None:
+        if not math.isfinite(value) or not MIN_TEST_F <= value <= MAX_TEST_F:
+            raise ValueError("Test temperature must be 50–95 °F")
+        self._test_temperature_f = value
 
     @property
     def attributes(self) -> dict:
@@ -86,9 +109,11 @@ class RoomSensor:
             "last_seen_source": self.seen_id,
             "last_attempt_utc": self._last_attempt.isoformat() if self._last_attempt else None,
             "last_attempt_celsius": self._last_value,
+            "last_attempt_fahrenheit": _fahrenheit(self._last_value),
             "last_result": self._last_result,
             "follow_me_reported": self._device.follow_me,
             "fallback": self._release_result,
+            **self._test_details,
         }
 
     @property
@@ -125,11 +150,19 @@ class RoomSensor:
             _LOGGER.warning("Follow Me release failed (%s)",
                             type(err).__name__)
 
-    async def update(self, now: datetime, *, test: bool = False) -> bool:
+    async def update(self, now: datetime, *, test: bool = False,
+                     standard: bool = False) -> bool:
         """Evaluate after a device refresh. True only for a sent request."""
         ac = self._device
-        if test and self.automatic:
+        if (test and self.automatic) or (standard and not test):
             return False
+        if self._awaiting_poll and not test and ac.online:
+            self._test_details.update(
+                indoor_next_poll_f=_fahrenheit(ac.indoor_temperature),
+                follow_me_next_poll=ac.follow_me,
+                next_poll_utc=now.isoformat(),
+            )
+            self._awaiting_poll = False
         if not self._cooling:
             self.status = "Waiting for Cool mode" if ac.online else "AC offline"
             if ac.online:
@@ -139,16 +172,22 @@ class RoomSensor:
                 self._last_result = None
             return False
 
-        value, reason = read_room(
-            self._get(self.entity_id), now, self._limit,
-            self._get(self.seen_id) if self.seen_id else None,
-            require_seen=bool(self.seen_id),
-            since=self._started if self.automatic else None,
-        )
-        if value is None:
-            self.status = reason
-            await self.release()
-            return False
+        requested = self.test_temperature_f if test and self.use_test_temperature else None
+        if requested is not None:
+            # Consume the override before I/O, even if the query times out.
+            self.use_test_temperature = False
+            value = round((requested - 32) * 10 / 9) / 2
+        else:
+            value, reason = read_room(
+                self._get(self.entity_id), now, self._limit,
+                self._get(self.seen_id) if self.seen_id else None,
+                require_seen=bool(self.seen_id),
+                since=self._started if self.automatic else None,
+            )
+            if value is None:
+                self.status = reason
+                await self.release()
+                return False
 
         if self._was_active and ac.follow_me is False:
             self._was_active = False
@@ -166,18 +205,49 @@ class RoomSensor:
         self._last_attempt = now
         self._last_value = value
         self._release_result = None
-        # The pinned library may return normally even without a reply.
         previously_active = bool(ac.follow_me)
+        if test:
+            self._test_details = {
+                "last_command": "Standard (0x81)" if standard else "Default",
+                "last_attempt_source": "Test temperature" if requested is not None else self.entity_id,
+                "requested_test_f": requested,
+                "indoor_before_f": _fahrenheit(ac.indoor_temperature),
+                "follow_me_before": ac.follow_me,
+                "indoor_reply_f": None,
+                "follow_me_reply": None,
+                "indoor_next_poll_f": None,
+                "follow_me_next_poll": None,
+                "next_poll_utc": None,
+            }
+            self._awaiting_poll = True
+
         try:
-            await ac.send_follow_me_temperature(value)
+            if standard:
+                reply = await send_standard_follow_me(ac, value)
+                if reply is None:
+                    self.status = self._last_result = "No valid state reply"
+                    return False
+            else:
+                # The pinned library updates the device in place and can return
+                # normally without a reply. Check availability before reading it.
+                await ac.send_follow_me_temperature(value)
+                if not ac.online:
+                    self.status = self._last_result = "No AC response"
+                    return False
+                reply = ac
+        except TimeoutError:
+            self.status = self._last_result = "No AC response" if standard else "Send failed"
+            return False
         except Exception as err:
             _LOGGER.warning("Room report failed (%s)", type(err).__name__)
             self.status = self._last_result = "Send failed"
             return False
-        if not ac.online:
-            self.status = self._last_result = "No AC response"
-            return False
-        self._was_active = bool(ac.follow_me)
+        if test:
+            self._test_details.update(
+                indoor_reply_f=_fahrenheit(reply.indoor_temperature),
+                follow_me_reply=reply.follow_me,
+            )
+        self._was_active = bool(reply.follow_me)
         if self._was_active and not previously_active:
             self._owns_follow_me = True
         self.status = self._last_result = (

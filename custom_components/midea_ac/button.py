@@ -39,9 +39,8 @@ async def async_setup_entry(
                                     entity_category=EntityCategory.DIAGNOSTIC,
                                     ))
     if config_entry.options.get(CONF_ROOM) and coordinator.room:
-        entities.append(RoomTestButton(coordinator, "room_temperature_test",
-                                       "room_temperature_test",
-                                       entity_category=EntityCategory.CONFIG))
+        entities.append(RoomTestButton(coordinator, standard=True))
+        entities.append(RoomTestButton(coordinator))
     add_entities(entities)
 
 
@@ -92,7 +91,13 @@ class MideaButton(MideaCoordinatorEntity, ButtonEntity):
 
 
 class RoomTestButton(MideaButton):
-    """Test the selected sensor before opting in to recurring updates."""
+    """Test one native report format using the selected sensor."""
+
+    def __init__(self, coordinator: MideaDeviceUpdateCoordinator, *,
+                 standard: bool = False) -> None:
+        key = "room_temperature_test_81" if standard else "room_temperature_test"
+        super().__init__(coordinator, key, key, entity_category=EntityCategory.CONFIG)
+        self._standard = standard
 
     @property
     def available(self) -> bool:
@@ -100,7 +105,7 @@ class RoomTestButton(MideaButton):
         return bool(super().available and room and not room.automatic)
 
     async def async_press(self) -> None:
-        if not await self.coordinator.test_room_sensor():
+        if not await self.coordinator.test_room_sensor(standard=self._standard):
             raise HomeAssistantError(
                 translation_domain=DOMAIN, translation_key="room_test_failed"
             )
