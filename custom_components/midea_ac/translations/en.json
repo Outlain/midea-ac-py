@@ -19,7 +19,7 @@
       },
       "confirm_backup": {
         "title": "Confirm your AC",
-        "description": "Check the current local IPv4 address of device {device_id} on port {port}. Setup checks its identity before connecting locally. Disable any other active LAN connection to this AC first.",
+        "description": "Check the current local IPv4 address of device {device_id} on port {port}. If this AC is connected through Midea (built-in) or Midea AC LAN, temporarily disable its entry there first. Turning off debug logging alone keeps the connection open.",
         "data": {
           "host": "Current local IPv4 address"
         }
@@ -82,6 +82,13 @@
     "error": {
       "invalid_backup": "Choose one V3 AC device JSON file or paste one complete record, up to 16 KiB. Check the device ID, protocol, type, local IPv4 address, port, token and key.",
       "invalid_lan_address": "Enter a private IPv4 address on your home network.",
+      "backup_discovery": "Local discovery failed before authentication. Check that Home Assistant can reach the AC on its local network.",
+      "backup_refused": "The AC was found but the TCP connection was refused. Check the port and temporarily disable any other local integration for this AC.",
+      "backup_timeout": "The AC was found but the connection or login timed out. Check for another active Midea connection and confirm the AC port is reachable.",
+      "backup_network": "The AC was found but the local connection failed. Check the network path to the AC and close any other active LAN connection.",
+      "backup_auth": "The AC was found but local authentication failed. Disable other local connections and check that the device backup is current.",
+      "backup_protocol": "The AC was found but the local login exchange failed. Verify that this device supports a classic V3 connection.",
+      "backup_status": "Local login succeeded, but no usable AC status came back. Check for a second controller and retry once.",
       "backup_no_reply": "The AC did not answer local discovery. Confirm its IP and that your network permits UDP discovery. If only TCP works, use Configure manually.",
       "backup_mismatch": "The responding device does not match this backup. Check the address and device file.",
       "cannot_connect": "Device connection could not be made with these settings.",

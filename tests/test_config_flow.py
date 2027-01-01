@@ -13,7 +13,7 @@ from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from msmart.cloud import CloudError, NetHomePlusCloud
 from msmart.const import DeviceType
 from msmart.device import AirConditioner as AC
-from msmart.lan import AuthenticationError
+from msmart.lan import AuthenticationError, ProtocolError
 from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.midea_ac.const import *
@@ -1004,7 +1004,6 @@ async def test_backup_flow(hass: HomeAssistant) -> None:
         patch("custom_components.midea_ac.async_setup_entry", return_value=True),
         patch("custom_components.midea_ac.config_flow.Discover.discover_single") as discover,
         patch("custom_components.midea_ac.config_flow.Discover.connect") as cloud,
-        patch("custom_components.midea_ac.config_flow.MideaConfigFlow._test_manual_connection") as connect,
     ):
         result = await flow.async_configure(flow_id, {"backup_text": json.dumps(mock_record)})
         assert result["step_id"] == "confirm_backup"
@@ -1013,14 +1012,18 @@ async def test_backup_flow(hass: HomeAssistant) -> None:
         ac = MagicMock(id=456, ip="192.168.0.51", port=6444, version=3,
                        type=DeviceType.AIR_CONDITIONER, online=True, supported=True,
                        token=mock_record["token"], key=mock_record["key"])
+        ac.authenticate = AsyncMock()
+        ac.refresh = AsyncMock()
         discover.return_value = ac
         result = await flow.async_configure(flow_id, {CONF_HOST: ac.ip})
         assert result["errors"]["base"] == "backup_mismatch"
-        connect.assert_not_called()
+        ac.authenticate.assert_not_awaited()
         ac.id = mock_record["device_id"]
-        connect.return_value = ac
         result = await flow.async_configure(flow_id, {CONF_HOST: ac.ip})
         assert result["type"] is FlowResultType.CREATE_ENTRY
+        ac.authenticate.assert_awaited_once_with(
+            mock_record["token"], mock_record["key"])
+        ac.refresh.assert_awaited_once()
         assert result["data"][CONF_HOST] == ac.ip
         assert result["data"][CONF_KEY] == mock_record["key"]
         assert result["data"][CONF_TOKEN] == mock_record["token"]
@@ -1061,4 +1064,68 @@ async def test_backup_upload(hass: HomeAssistant, tmp_path, two_sources: bool) -
     else:
         assert result["step_id"] == "confirm_backup"
         assert result["description_placeholders"]["device_id"] == "23"
+    flow.async_abort(flow_id)
+
+
+@pytest.mark.parametrize(
+    ("stage", "cause", "code"),
+    [
+        ("discover", OSError, "backup_discovery"),
+        ("discover", None, "backup_no_reply"),
+        ("authenticate", ConnectionRefusedError, "backup_refused"),
+        ("authenticate", TimeoutError, "backup_timeout"),
+        ("authenticate", ConnectionResetError, "backup_network"),
+        ("authenticate", None, "backup_auth"),
+        ("authenticate", ValueError, "backup_protocol"),
+        ("refresh", TimeoutError, "backup_status"),
+        ("refresh", None, "backup_status"),
+    ],
+)
+async def test_backup_error_codes(
+    hass: HomeAssistant, caplog: pytest.LogCaptureFixture, stage, cause, code
+) -> None:
+    """Separate connection stages and never show the exception payload."""
+    import json
+
+    host = "192.168.10.50"
+    record = {
+        "device_id": 123, "type": 172, "protocol": 3, "ip_address": host,
+        "port": 6444, "token": "ab" * 64, "key": "de" * 32,
+    }
+    flow = hass.config_entries.flow
+    result = await flow.async_init(DOMAIN, context={"source": config_entries.SOURCE_USER})
+    flow_id = result["flow_id"]
+    await flow.async_configure(flow_id, {"next_step_id": "lan_backup"})
+    await flow.async_configure(flow_id, {"backup_text": json.dumps(record)})
+    ac = MagicMock(
+        id=123, ip=host, port=6444, version=3, online=False,
+        type=DeviceType.AIR_CONDITIONER, authenticate=AsyncMock(), refresh=AsyncMock(),
+    )
+    with patch("custom_components.midea_ac.config_flow.Discover.discover_single") as discover:
+        discover.return_value = ac
+        if stage == "discover":
+            discover.return_value = None
+            if cause:
+                discover.side_effect = cause(record["key"])
+        elif stage == "authenticate":
+            error = AuthenticationError(record["key"])
+            if cause is ValueError:
+                error = ValueError(record["key"])
+            elif cause:
+                error.__cause__ = ProtocolError(record["key"])
+                error.__cause__.__cause__ = cause(record["token"])
+            ac.authenticate.side_effect = error
+        elif cause:
+            ac.refresh.side_effect = cause(record["token"])
+        caplog.clear()
+        result = await flow.async_configure(flow_id, {CONF_HOST: host})
+        assert result["errors"]["base"] == code
+        assert result["step_id"] == "confirm_backup"
+        assert f"Local Midea AC import failed ({code})" in caplog.text
+        assert record["token"] not in caplog.text + str(result)
+        assert record["key"] not in caplog.text + str(result)
+        if stage != "refresh":
+            ac.refresh.assert_not_awaited()
+        if stage == "discover":
+            ac.authenticate.assert_not_awaited()
     flow.async_abort(flow_id)

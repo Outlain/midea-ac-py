@@ -8,7 +8,7 @@ Home Assistant integration for Midea air conditioners. This is a beta fork of [m
 
 1. Back up Home Assistant. This fork requires Home Assistant 2026.11.0 or newer and shares the `midea_ac` folder with the original **Midea Smart AC**. If HACS has that version installed, remove its download before installing this fork. Keep your existing integration entry if you have one.
 2. Go to **HACS → ⋮ → Custom repositories**. Add `https://github.com/Outlain/midea-ac-py` as **Integration**. Download **Midea Smart AC – Room Sensor** from `main` and restart Home Assistant.
-3. If another integration such as **Midea AC LAN** controls the same unit over the LAN, disable its connection to this AC during testing. Keep its saved device file for rollback. Pause any automation that sends Follow Me temperatures. Turn off Follow Me or ComfortSense on the physical remote.
+3. If the built-in **Midea** integration or **Midea AC LAN** controls the same unit, temporarily disable the entry for that AC in each active integration. Use the entry menu in **Settings → Devices & services**. Turning off debug logging alone leaves the connection open. Keep your device file and existing entries for rollback. Pause any automation that sends Follow Me temperatures. Turn off Follow Me or ComfortSense on the physical remote.
 
 ## Connect without cloud discovery
 
@@ -19,6 +19,20 @@ If your existing **Midea Smart AC** entry already connects, go directly to [Choo
 3. Confirm the AC's current private IPv4 address. The integration checks the responding device ID, type, protocol and port via local UDP discovery before trying the token and key. If your network only permits the TCP connection, choose **Configure manually** and enter the device ID, host, port, AC type, token and key yourself.
 
 This path bypasses cloud token retrieval, including error 9999. The separate **Discover device** option still uses the upstream cloud path for V3 credentials. The importer never scans a folder. Home Assistant stores the device credentials in the integration entry so it can reconnect. Protect Home Assistant backups accordingly. No Midea account password is required for the JSON path.
+
+### Troubleshooting local setup
+
+If the first row above **Configure manually** is blank, reopen the Home Assistant frontend to refresh its labels. That first row opens the JSON importer. Use either `backup_file` for a file or `backup_text` for a complete pasted record.
+
+On a connection error, check **Settings → System → Logs** for `Local Midea AC import failed`. Share only the short code in parentheses. Keep logs, tokens, keys and the device JSON private.
+
+| Code | What to check |
+| --- | --- |
+| `backup_no_reply` or `backup_discovery` | Verify the current IP and local UDP discovery. Authentication has not started. |
+| `backup_mismatch` | The response disagreed with the device record. Check the AC and the file before retrying. |
+| `backup_refused`, `backup_network` or `backup_timeout` | Check competing connections and the network path to the AC's TCP port. A timeout can also occur during authentication. |
+| `backup_auth` or `backup_protocol` | Check that the saved V3 device file is current and other controllers are disconnected. |
+| `backup_status` | Authentication succeeded. The AC failed to return a usable status. Check for a competing controller. |
 
 ## Choose and test the thermometer
 

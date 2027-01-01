@@ -77,6 +77,25 @@ _DEFAULT_AC_OPTIONS = {
 }
 
 
+def _backup_connection_error(error: Exception) -> str:
+    """Classify the msmart exception chain without exposing packets or credentials."""
+    # Device.authenticate wraps TCP and protocol errors in AuthenticationError.
+    cause: BaseException | None = error
+    for _ in range(8):
+        if cause is None:
+            break
+        if isinstance(cause, ConnectionRefusedError):
+            return "backup_refused"
+        if isinstance(cause, TimeoutError):
+            return "backup_timeout"
+        if isinstance(cause, OSError):
+            return "backup_network"
+        cause = cause.__cause__
+    if isinstance(error, AuthenticationError):
+        return "backup_auth"
+    return "backup_protocol"
+
+
 class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
     """Config flow for Midea Smart AC."""
 
@@ -149,34 +168,13 @@ class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
             else:
                 await self.async_set_unique_id(str(record.device_id))
                 self._abort_if_unique_id_configured()
-                try:
-                    found = await Discover.discover_single(
-                        host, auto_connect=False, timeout=2,
-                        get_async_client=self._get_async_client,
-                    )
-                    if found is None:
-                        errors["base"] = "backup_no_reply"
-                    elif (found.id != record.device_id or found.ip != host
-                          or found.type != DeviceType.AIR_CONDITIONER
-                          or found.version != 3 or found.port != record.port):
-                        errors["base"] = "backup_mismatch"
-                    else:
-                        device = await self._test_manual_connection({
-                            CONF_ID: record.device_id, CONF_HOST: host,
-                            CONF_PORT: record.port, CONF_DEVICE_TYPE: "AC",
-                            CONF_TOKEN: record.token, CONF_KEY: record.key,
-                        })
-                        if not device or not device.online:
-                            errors["base"] = "cannot_connect"
-                        elif not device.supported:
-                            errors["base"] = "unsupported_device"
-                        else:
-                            self._backup = None
-                            return await self._create_entry_from_device(device)
-                except (OSError, ProtocolError, ValueError, IndexError):
-                    # A malformed discovery response or failed LAN request must
-                    # not put raw packet details in the form or log.
-                    errors["base"] = "cannot_connect"
+                device, error = await self._connect_backup(record, host)
+                if device is not None:
+                    self._backup = None
+                    return await self._create_entry_from_device(device)
+                # A stable code remains visible even with cached UI translations.
+                _LOGGER.warning("Local Midea AC import failed (%s)", error)
+                errors["base"] = error
         return self.async_show_form(
             step_id="confirm_backup",
             description_placeholders={
@@ -186,6 +184,37 @@ class MideaConfigFlow(ConfigFlow, domain=DOMAIN):
                 {vol.Required(CONF_HOST, default=host): cv.string}),
             errors=errors,
         )
+
+    async def _connect_backup(self, record: Backup, host: str) -> tuple[AC | None, str]:
+        """Verify the device, authenticate locally and check its status in order."""
+        try:
+            device = await Discover.discover_single(
+                host, auto_connect=False, timeout=5,
+                get_async_client=self._get_async_client,
+            )
+        except (OSError, ProtocolError, ValueError, IndexError):
+            return None, "backup_discovery"
+        if device is None:
+            return None, "backup_no_reply"
+        if (device.id != record.device_id or device.ip != host
+                or device.type != DeviceType.AIR_CONDITIONER
+                or device.version != 3 or device.port != record.port):
+            return None, "backup_mismatch"
+
+        try:
+            await device.authenticate(record.token, record.key)
+        except (OSError, ProtocolError, ValueError, IndexError) as err:
+            return None, _backup_connection_error(err)
+
+        try:
+            await device.refresh()
+        except (OSError, ProtocolError, ValueError, IndexError):
+            return None, "backup_status"
+        if not device.online:
+            return None, "backup_status"
+        if not device.supported:
+            return None, "unsupported_device"
+        return device, ""
 
     async def async_step_discover(
         self, user_input: dict[str, Any] | None = None
