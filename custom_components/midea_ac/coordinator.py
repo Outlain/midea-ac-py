@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import (CoordinatorEntity,
 
 from .const import DOMAIN, UPDATE_INTERVAL, MideaDevice
 from .device_proxy import MideaDeviceProxy
+from .probe import FollowMeProbe
 from .room_sensor import RoomSensor
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         self._lock = Lock()
         self._proxy: MideaDeviceProxy[MideaDevice] = MideaDeviceProxy(device)
         self.room: RoomSensor | None = None
+        self.probe: FollowMeProbe | None = None
         self._energy_sensors = 0
         self._group1_entities = 0
         self._group2_entities = 0
@@ -50,6 +52,9 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         """Update the device data."""
         async with self._lock:
             await self._proxy.refresh()
+            if self.probe and self.probe.running:
+                self.probe.check_poll()
+                return
             if self.room and not self._proxy.has_pending_changes:
                 await self.room.update(datetime.datetime.now(datetime.UTC))
 
@@ -57,14 +62,15 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
         """Use the existing poll cycle, including after a config entry reload."""
         self.room = RoomSensor(self.hass, device, options,
                                datetime.datetime.now(datetime.UTC))
+        self.probe = FollowMeProbe(self, device)
 
     async def test_room_sensor(self, *, standard: bool = False) -> bool:
         """Send just one fresh sample, with no background timer."""
         async with self._lock:
-            if self.room is None or self.room.automatic:
+            if self.room is None or self.room.automatic or (self.probe and self.probe.running):
                 return False
             await self._proxy.refresh()
-            if self._proxy.has_pending_changes:
+            if self._proxy.has_pending_changes or (self.probe and self.probe.running):
                 return False
             sent = await self.room.update(
                 datetime.datetime.now(datetime.UTC), test=True, standard=standard)
@@ -73,6 +79,8 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
 
     async def release_room_sensor(self) -> None:
         """Stop a session this controller started when unloaded or disabled."""
+        if self.probe:
+            await self.probe.stop()
         async with self._lock:
             room, self.room = self.room, None
             if not room or not room.owns_follow_me:
@@ -88,11 +96,22 @@ class MideaDeviceUpdateCoordinator(DataUpdateCoordinator, Generic[MideaDevice]):
 
     async def send_follow_me_temperature(self, temperature: float) -> None:
         """Serialize the existing direct action with polling and room reports."""
+        if self.probe:
+            self.probe.interrupt()
         async with self._lock:
             await self._proxy.send_follow_me_temperature(temperature)
 
+    async def run_device_action(self, method) -> None:
+        """Keep direct device controls on the same LAN lock as temperature reports."""
+        if self.probe:
+            self.probe.interrupt()
+        async with self._lock:
+            await method()
+
     async def apply(self) -> None:
         """Apply changes to the device and update HA state."""
+        if self.probe:
+            self.probe.interrupt()
         self.async_set_updated_data(None)
 
         async with self._lock:
@@ -244,7 +263,9 @@ class RoomTestControl(MideaCoordinatorEntity):
     @property
     def available(self) -> bool:
         room = self.coordinator.room
-        return bool(super().available and room and not room.automatic)
+        probe = self.coordinator.probe
+        return bool(super().available and room and not room.automatic
+                    and not (probe and probe.running))
 
 
 class MideaGroup5Entity(MideaCoordinatorEntity):

@@ -86,7 +86,7 @@ class UseTestTemperatureSwitch(RoomTestControl, SwitchEntity):
 
     def _set_armed(self, armed: bool) -> None:
         room = self.coordinator.room
-        if room and not room.automatic:
+        if room and self.available:
             room.use_test_temperature = armed
             self.coordinator.async_update_listeners()
 
@@ -106,7 +106,7 @@ class MideaDisplaySwitch(MideaCoordinatorEntity, SwitchEntity):
         MideaCoordinatorEntity.__init__(self, coordinator)
 
     async def _toggle_display(self) -> None:
-        await self._device.toggle_display()
+        await self.coordinator.run_device_action(self._device.toggle_display)
 
         await self.coordinator.async_request_refresh()
 

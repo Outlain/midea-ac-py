@@ -21,7 +21,7 @@ from .const import (CONF_ENERGY_DATA_FORMAT, CONF_ENERGY_DATA_SCALE,
 from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
                           MideaGroup1Entity, MideaGroup2Entity,
                           MideaGroup5Entity, MideaGroup7Entity,
-                          MideaGroup11Entity)
+                          MideaGroup11Entity, RoomTestControl)
 from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
@@ -186,6 +186,8 @@ async def async_setup_entry(
                     coordinator, prop, device_class, unit, translation_key))
 
     if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        if coordinator.probe:
+            entities.append(ProbeProgressSensor(coordinator))
         entities.append(RoomStatusSensor(coordinator))
     add_entities(entities)
 
@@ -355,6 +357,25 @@ class MideaGroup11Sensor(MideaSensor, MideaGroup11Entity):
 
         # Group 11 sensors start disabled in case device doesn't support them
         self._attr_entity_registry_enabled_default = False
+
+
+class ProbeProgressSensor(RoomTestControl, SensorEntity):
+    """Keep local test results visible through device timeouts."""
+
+    _attr_translation_key = "follow_me_test_progress"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.probe is not None
+
+    @property
+    def native_value(self) -> str:
+        return self.coordinator.probe.status
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return self.coordinator.probe.attributes
 
 
 class RoomStatusSensor(MideaCoordinatorEntity, SensorEntity):

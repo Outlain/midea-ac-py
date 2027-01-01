@@ -260,6 +260,15 @@
       },
       "room_temperature_test_81": {
         "name": "Test Follow Me (0x81)"
+      },
+      "follow_me_test_all": {
+        "name": "Run all Follow Me tests once"
+      },
+      "follow_me_test_selected": {
+        "name": "Run selected Follow Me test"
+      },
+      "follow_me_test_stop": {
+        "name": "Stop Follow Me tests"
       }
     },
     "fan": {
@@ -273,6 +282,12 @@
       },
       "fan_speed": {
         "name": "Fan speed"
+      },
+      "follow_me_enable_delay": {
+        "name": "Follow Me enable delay"
+      },
+      "follow_me_pair_delay": {
+        "name": "Follow Me pair delay"
       }
     },
     "select": {
@@ -361,6 +376,9 @@
           "close": "Close",
           "auto": "Auto"
         }
+      },
+      "follow_me_test_combination": {
+        "name": "Follow Me test combination"
       }
     },
     "sensor": {
@@ -423,6 +441,32 @@
       },
       "room_temperature_status": {
         "name": "Room sensor status"
+      },
+      "follow_me_test_progress": {
+        "name": "Follow Me test progress",
+        "state_attributes": {
+          "running": {
+            "name": "Run in progress"
+          },
+          "history_save_error": {
+            "name": "History save error"
+          },
+          "completed": {
+            "name": "Tests completed"
+          },
+          "incomplete_bursts": {
+            "name": "Incomplete combinations"
+          },
+          "total": {
+            "name": "Tests planned"
+          },
+          "latest": {
+            "name": "Latest test details"
+          },
+          "results": {
+            "name": "Results by test"
+          }
+        }
       }
     },
     "switch": {
@@ -458,6 +502,9 @@
     },
     "room_test_failed": {
       "message": "No room report confirmed. Check Room sensor status, use Cool mode, and turn off automatic updates for the test."
+    },
+    "follow_me_test_blocked": {
+      "message": "Check Follow Me test progress. Use Cool mode with Follow Me and automatic room updates off. Only one test can run at a time."
     }
   }
 }

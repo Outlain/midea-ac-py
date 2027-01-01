@@ -6,7 +6,7 @@ import logging
 from homeassistant.components.number import (NumberDeviceClass, NumberEntity,
                                              NumberMode)
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import PERCENTAGE, UnitOfTemperature
+from homeassistant.const import PERCENTAGE, UnitOfTemperature, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -33,12 +33,39 @@ async def async_setup_entry(
 
     # Create entity if supported
     if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        if coordinator.probe:
+            add_entities([ProbeDelay(coordinator, "enable"),
+                          ProbeDelay(coordinator, "pair")])
         add_entities([RoomTestTemperature(coordinator)])
     if getattr(device, "supports_custom_fan_speed", False):
         add_entities([MideaFanSpeedNumber(
             coordinator,
             config_entry.options.get(CONF_FAN_SPEED_STEP, 1)
         )])
+
+
+class ProbeDelay(RoomTestControl, NumberEntity):
+    """Choose the spacing of test messages in seconds."""
+
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_native_max_value = 3.0
+    _attr_native_step = 0.01
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, coordinator: MideaDeviceUpdateCoordinator, kind: str) -> None:
+        super().__init__(coordinator)
+        self._delay = f"{kind}_delay"
+        self._attr_translation_key = f"follow_me_{self._delay}"
+        self._attr_native_min_value = 0.45 if kind == "enable" else 0.5
+
+    @property
+    def native_value(self) -> float:
+        return getattr(self.coordinator.probe, self._delay)
+
+    async def async_set_native_value(self, value: float) -> None:
+        if self.available and self._attr_native_min_value <= value <= self._attr_native_max_value:
+            setattr(self.coordinator.probe, self._delay, round(value, 2))
+            self.coordinator.async_update_listeners()
 
 
 class RoomTestTemperature(RoomTestControl, NumberEntity):
@@ -59,7 +86,7 @@ class RoomTestTemperature(RoomTestControl, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         room = self.coordinator.room
-        if room and not room.automatic:
+        if room and self.available:
             room.test_temperature_f = value
             self.coordinator.async_update_listeners()
 

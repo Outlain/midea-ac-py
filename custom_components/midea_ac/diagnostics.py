@@ -1,6 +1,7 @@
 """Diagnostics support for Midea Smart AC."""
 from __future__ import annotations
 
+from copy import deepcopy
 from typing import Any
 
 from homeassistant.components.diagnostics.util import async_redact_data
@@ -44,6 +45,7 @@ async def async_get_config_entry_diagnostics(
         feature_info["_supported_properties"] = device._supported_properties
 
     return {
+        "follow_me_tests": deepcopy(coordinator.probe.history) if coordinator.probe else [],
         "config_entry": async_redact_data(config_entry.as_dict(), _REDACT),
         "device": {
             # Dump basic device info

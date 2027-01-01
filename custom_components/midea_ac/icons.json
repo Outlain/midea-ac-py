@@ -32,6 +32,12 @@
       },
       "fan_speed": {
         "default": "mdi:fan"
+      },
+      "follow_me_enable_delay": {
+        "default": "mdi:timer-outline"
+      },
+      "follow_me_pair_delay": {
+        "default": "mdi:timer-outline"
       }
     },
     "select": {
@@ -52,6 +58,9 @@
       },
       "vertical_swing_angle": {
         "default": "mdi:angle-acute"
+      },
+      "follow_me_test_combination": {
+        "default": "mdi:format-list-checks"
       }
     },
     "sensor": {
@@ -99,6 +108,9 @@
       },
       "room_temperature_status": {
         "default": "mdi:thermometer-lines"
+      },
+      "follow_me_test_progress": {
+        "default": "mdi:clipboard-text-clock-outline"
       }
     },
     "switch": {
@@ -142,6 +154,15 @@
       },
       "room_temperature_test_81": {
         "default": "mdi:thermometer-probe"
+      },
+      "follow_me_test_all": {
+        "default": "mdi:playlist-play"
+      },
+      "follow_me_test_selected": {
+        "default": "mdi:play-circle-outline"
+      },
+      "follow_me_test_stop": {
+        "default": "mdi:stop-circle-outline"
       }
     }
   }

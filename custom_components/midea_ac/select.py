@@ -11,7 +11,10 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from msmart.utils import MideaIntEnum
 
 from .const import CONF_SWING_ANGLE_RTL, DOMAIN
-from .coordinator import MideaCoordinatorEntity, MideaDeviceUpdateCoordinator
+from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
+                          RoomTestControl)
+from .probe import SCENARIOS
+from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -31,6 +34,9 @@ async def async_setup_entry(
 
     # Create entities for supported features
     entities = []
+    if config_entry.options.get(CONF_ROOM) and coordinator.probe:
+        entities.append(ProbeScenario(coordinator))
+
     if hasattr(device, "vertical_swing_angle") and getattr(device, "supports_vertical_swing_angle", False):
         entities.append(MideaEnumSelect(coordinator,
                                         "vertical_swing_angle",
@@ -85,6 +91,22 @@ async def async_setup_entry(
                                         ))
 
     add_entities(entities)
+
+
+class ProbeScenario(RoomTestControl, SelectEntity):
+    """Choose one Follow Me test without writing to the AC."""
+
+    _attr_translation_key = "follow_me_test_combination"
+    _attr_options = list(SCENARIOS)
+
+    @property
+    def current_option(self) -> str:
+        return self.coordinator.probe.selection
+
+    async def async_select_option(self, option: str) -> None:
+        if self.available and option in SCENARIOS:
+            self.coordinator.probe.selection = option
+            self.coordinator.async_update_listeners()
 
 
 class MideaEnumSelect(MideaCoordinatorEntity, SelectEntity):

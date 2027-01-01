@@ -11,7 +11,8 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import MideaCoordinatorEntity, MideaDeviceUpdateCoordinator
+from .coordinator import (MideaCoordinatorEntity, MideaDeviceUpdateCoordinator,
+                          RoomTestControl)
 from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ async def async_setup_entry(
                                     entity_category=EntityCategory.DIAGNOSTIC,
                                     ))
     if config_entry.options.get(CONF_ROOM) and coordinator.room:
+        if coordinator.probe:
+            entities.extend(ProbeButton(coordinator, action)
+                            for action in ("all", "selected", "stop"))
         entities.append(RoomTestButton(coordinator, standard=True))
         entities.append(RoomTestButton(coordinator))
     add_entities(entities)
@@ -87,22 +91,44 @@ class MideaButton(MideaCoordinatorEntity, ButtonEntity):
         """Handle the button press."""
         # Call the buttons method
         if method := getattr(self._device, self._method, None):
-            await method()
+            await self.coordinator.run_device_action(method)
 
 
-class RoomTestButton(MideaButton):
+class ProbeButton(RoomTestControl, ButtonEntity):
+    """Start one diagnostic run or stop it even if AC polling fails."""
+
+    def __init__(self, coordinator: MideaDeviceUpdateCoordinator, action: str) -> None:
+        super().__init__(coordinator)
+        self._action = action
+        self._attr_translation_key = f"follow_me_test_{action}"
+
+    @property
+    def available(self) -> bool:
+        probe = self.coordinator.probe
+        if self._action == "stop":
+            return bool(probe and probe.running)
+        return bool(probe and super().available)
+
+    async def async_press(self) -> None:
+        probe = self.coordinator.probe
+        if self._action == "stop":
+            if probe:
+                await probe.stop()
+            return
+        if not self.available or not probe.start(all_tests=self._action == "all"):
+            raise HomeAssistantError(
+                translation_domain=DOMAIN, translation_key="follow_me_test_blocked"
+            )
+
+
+class RoomTestButton(RoomTestControl, ButtonEntity):
     """Test one native report format using the selected sensor."""
 
     def __init__(self, coordinator: MideaDeviceUpdateCoordinator, *,
                  standard: bool = False) -> None:
-        key = "room_temperature_test_81" if standard else "room_temperature_test"
-        super().__init__(coordinator, key, key, entity_category=EntityCategory.CONFIG)
+        super().__init__(coordinator)
+        self._attr_translation_key = "room_temperature_test_81" if standard else "room_temperature_test"
         self._standard = standard
-
-    @property
-    def available(self) -> bool:
-        room = self.coordinator.room
-        return bool(super().available and room and not room.automatic)
 
     async def async_press(self) -> None:
         if not await self.coordinator.test_room_sensor(standard=self._standard):

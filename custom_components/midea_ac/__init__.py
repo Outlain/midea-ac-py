@@ -25,6 +25,7 @@ from .const import (CONF_ADDITIONAL_OPERATION_MODES, CONF_CAPABILITY_OVERRIDES,
                     CONF_USE_FAN_ONLY_WORKAROUND, CONF_WORKAROUNDS, DOMAIN,
                     UPDATE_INTERVAL, EnergyFormat)
 from .coordinator import MideaDeviceUpdateCoordinator
+from .probe import probe_store
 from .room_sensor import CONF_ROOM
 
 _LOGGER = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ async def async_setup_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> b
         hass, device, update_interval=poll_interval)  # type: ignore
     if device_type == DeviceType.AIR_CONDITIONER and config_entry.options.get(CONF_ROOM):
         coordinator.configure_room_sensor(device, config_entry.options)
+        await coordinator.probe.async_load(config_entry.entry_id)
     await coordinator.async_config_entry_first_refresh()
 
     # Store coordinator in global data
@@ -226,6 +228,9 @@ async def async_migrate_entry(hass: HomeAssistant, config_entry: ConfigEntry) ->
 
 async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> bool:
     """Unload a config entry."""
+    coordinator = hass.data[DOMAIN][config_entry.entry_id]
+    if coordinator.probe:
+        await coordinator.probe.stop()
     # Forward unload to all platforms
     unload_ok = await hass.config_entries.async_unload_platforms(config_entry, _PLATFORMS)
 
@@ -236,3 +241,8 @@ async def async_unload_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> 
         await coordinator.release_room_sensor()
 
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, config_entry: ConfigEntry) -> None:
+    """Drop the local test archive when the AC entry is deleted."""
+    await probe_store(hass, config_entry.entry_id).async_remove()
